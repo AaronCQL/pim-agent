@@ -1,27 +1,34 @@
 import "./test/dom";
 
 import { render } from "@solidjs/web";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { flush } from "solid-js";
 
-import type { ServerEvent, SessionStatus } from "#protocol/ServerEvent";
+import type {
+  DurableEvent,
+  ResponseEvent,
+  ServerEvent,
+  SessionStatus,
+} from "#protocol/ServerEvent";
 import { Shell } from "./App";
 import { baseName } from "./format";
 import { SessionStore } from "./session/SessionStore";
 import { Settings } from "./settings/Settings";
 import { DESKTOP } from "./ui/media";
 import { mountPoint } from "./test/dom";
+import { fakeIntersection } from "./test/intersection";
 import { drag } from "./test/touch";
 import { GatewayHarness } from "./test/gateway";
 import { until } from "#core/shared/fixtures/wait";
 import { fakeViewport } from "./test/viewport";
 
-function attached(sessionId = "s1"): ServerEvent {
+function attached(sessionId = "s1", head = 0, start = 0): ServerEvent {
   return {
     type: "attached",
     sessionId,
     cwd: "/repo",
-    head: 0,
+    head,
+    start,
     pimVersion: "1.2.3",
     piVersion: "0.9.0",
   };
@@ -100,7 +107,7 @@ function follows(scroller: HTMLElement): boolean {
   return scroller.classList.contains("[overflow-anchor:none]");
 }
 
-function message(seq: number, text: string): ServerEvent {
+function message(seq: number, text: string): DurableEvent {
   return {
     seq,
     type: "message",
@@ -475,6 +482,118 @@ describe("the shell, painted from events alone", () => {
     } finally {
       Date.now = real;
     }
+  });
+
+  test("a remounted history sentinel shows Retry when the pending page fails", async () => {
+    const store = offline();
+    const { observers, restore } = fakeIntersection();
+    const page = Promise.withResolvers<ResponseEvent>();
+    const sent = spyOn(store.client, "send").mockImplementation(
+      async ({ type }) =>
+        type === "history"
+          ? await page.promise
+          : { type: "response", id: "diff", success: true }
+    );
+    const host = mountPoint();
+    const dispose = render(
+      () => <Shell store={store} settings={new Settings()} />,
+      host
+    );
+    try {
+      store.ingest(attached("s1", 20, 12));
+      store.ingest(message(20, "latest message"));
+      store.ingest({
+        type: "session_state",
+        writable: true,
+        cwd: "/repo",
+        model: "sonnet",
+        thinking: "medium",
+        cost: 0,
+        status: "idle",
+      });
+      flush();
+
+      const original = observers.at(-1)!;
+      original.report(true);
+
+      const toggle = host.querySelector<HTMLButtonElement>(
+        '[title="Files and Diffs"]'
+      )!;
+      toggle.click();
+      flush();
+      expect(original.disconnected).toBe(true);
+      toggle.click();
+      flush();
+      const remounted = observers.at(-1)!;
+      expect(remounted).not.toBe(original);
+      remounted.report(true);
+      expect(
+        sent.mock.calls.filter(([command]) => command.type === "history")
+      ).toEqual([[{ type: "history", sessionId: "s1", through: 12 }]]);
+
+      page.reject(new Error("socket closed"));
+      await until(() => host.textContent.includes("Retry"), "the Retry button");
+      expect(host.textContent).not.toContain("Loading earlier messages");
+    } finally {
+      dispose();
+      store.dispose();
+      restore();
+    }
+  });
+
+  test("the clank chip waits for the last user message in a partial replay", async () => {
+    const store = offline();
+    const host = mountPoint();
+    const dispose = render(
+      () => <Shell store={store} settings={new Settings()} />,
+      host
+    );
+    try {
+      const chip = () => host.querySelector<HTMLElement>("[title*='lank']");
+      store.ingest(attached("s1", 20, 12));
+      store.ingest({
+        seq: 20,
+        type: "message",
+        messageId: "a20",
+        role: "assistant",
+        text: "done",
+        timestamp: 6_000,
+      });
+      store.ingest({
+        type: "session_state",
+        writable: true,
+        cwd: "/repo",
+        model: "sonnet",
+        thinking: "medium",
+        cost: 0,
+        status: "idle",
+      });
+      flush();
+      expect(chip()).toBeNull();
+
+      const user: DurableEvent = {
+        seq: 12,
+        type: "message",
+        messageId: "u12",
+        role: "user",
+        text: "go",
+        timestamp: 1_000,
+      };
+      store.client.send = async () => ({
+        type: "response",
+        id: "history",
+        success: true,
+        history: { start: 4, events: [user] },
+      });
+      await store.loadOlder();
+      flush();
+      expect(store.state.start).toBe(4);
+      expect(chip()?.title).toBe("Clanked for 5s");
+    } finally {
+      dispose();
+      store.dispose();
+    }
+    expect(host.firstChild).toBeNull();
   });
 
   test("a turn already running is timed from where it started", () => {

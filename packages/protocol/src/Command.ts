@@ -15,6 +15,7 @@ export type Command =
       readonly cwd?: string;
       /** Copy model, thinking level and cwd from this session; ignored when `sessionId` is set or it is not open. */
       readonly like?: string;
+      /** 0 replays only the latest page (`attached.start` says where it begins); older pages come from `history`. */
       readonly fromSeq: number;
       /** Absent means true. */
       readonly attentive?: boolean;
@@ -219,7 +220,16 @@ export type Command =
       readonly type: "watch_subagent";
       readonly sessionId: string;
       readonly callId: string;
+      /** 0 sends only the latest page; the first `subagent_events` frame carries its `start`. */
       readonly fromSeq: number;
+    }
+  /** Older page through `through` inclusive (pass the previous page's `start`). `callId` selects the watched subagent. */
+  | {
+      readonly id: string;
+      readonly type: "history";
+      readonly sessionId: string;
+      readonly callId?: string;
+      readonly through: number;
     }
   /** Succeeds even if nothing is watched. */
   | {

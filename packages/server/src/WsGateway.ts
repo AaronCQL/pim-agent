@@ -548,6 +548,19 @@ export class WsGateway {
           this.requireStream(connection),
           command
         );
+      case "history": {
+        const stream = this.requireStream(connection);
+        if (command.sessionId !== stream.sessionId) {
+          return { error: `not attached to session ${command.sessionId}` };
+        }
+        const source =
+          command.callId === undefined
+            ? stream
+            : connection.watchedProjection(stream, command.callId);
+        return source
+          ? { history: source.page(command.through) }
+          : { error: `not watching call ${command.callId}` };
+      }
       default:
         this.requireStream(connection);
         return { error: `unknown command: ${(command as Command).type}` };
@@ -603,16 +616,22 @@ export class WsGateway {
     if (path === null) {
       return { error: `malformed call id: ${command.callId}` };
     }
-    // A running call may not have written its log yet.
-    if (!stream.isRunning(command.callId) && !(await Bun.file(path).exists())) {
-      return { error: `no subagent log for call ${command.callId}` };
-    }
-    await connection.watchSubagent(
+    const watching = await connection.watchSubagent(
       command.callId,
-      new SessionProjection(path, () => stream.host.cwd),
-      command.fromSeq
+      command.id,
+      command.fromSeq,
+      async () => {
+        // A running call may not have written its log yet.
+        if (
+          !stream.isRunning(command.callId) &&
+          !(await Bun.file(path).exists())
+        ) {
+          throw new Error(`no subagent log for call ${command.callId}`);
+        }
+        return new SessionProjection(path, () => stream.host.cwd);
+      }
     );
-    return {};
+    return watching ? {} : { error: "subagent watch superseded" };
   }
 
   private async attach(
@@ -633,15 +652,21 @@ export class WsGateway {
     });
     try {
       const [pimVersion, piVersion] = await this.versions();
+      await stream.prepareReplay();
+      const start =
+        command.fromSeq === 0 ? stream.cutBefore(Infinity) : command.fromSeq;
+      // Snapshot, announce and subscribe in one turn of the event loop.
+      const replayed = stream.snapshot(start);
       connection.send({
         type: "attached",
         sessionId: stream.sessionId,
         cwd: stream.host.cwd,
-        head: await stream.refresh(),
+        head: stream.head,
+        start,
         pimVersion,
         piVersion,
       });
-      await connection.attach(stream, command.fromSeq, attentive);
+      connection.attach(stream, start, replayed, attentive);
     } finally {
       release();
     }

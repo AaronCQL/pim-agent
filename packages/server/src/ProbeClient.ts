@@ -70,16 +70,21 @@ export class ProbeClient {
     );
   }
 
-  /** Connects and completes the resume handshake; resolves once replay ends. */
+  /** Resolves on a refusal, or once both the attach response and the full replay arrive. */
   public async connect(): Promise<ResponseEvent> {
     const socket = new WebSocket(this.options.url);
     this.socket = socket;
+    const replay = Promise.withResolvers<Error | undefined>();
     socket.addEventListener("message", (event) => {
-      this.receive(String(event.data));
+      if (this.receive(String(event.data))) {
+        replay.resolve(undefined);
+      }
     });
     socket.addEventListener("close", (event) => {
+      const error = new Error(`socket closed: ${event.code} ${event.reason}`);
+      replay.resolve(error);
       for (const { reject } of this.pending.values()) {
-        reject(new Error(`socket closed: ${event.code} ${event.reason}`));
+        reject(error);
       }
       this.pending.clear();
     });
@@ -91,7 +96,7 @@ export class ProbeClient {
         reject(new Error(`could not connect to ${this.options.url}`));
       });
     });
-    return await this.send({
+    const response = await this.send({
       type: "attach",
       ...(this.sessionId === undefined ? {} : { sessionId: this.sessionId }),
       ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }),
@@ -100,6 +105,13 @@ export class ProbeClient {
         : { attentive: this.options.attentive }),
       fromSeq: this.seq,
     });
+    if (response.success) {
+      const error = await replay.promise;
+      if (error) {
+        throw error;
+      }
+    }
+    return response;
   }
 
   public attention(value: boolean): Promise<ResponseEvent> {
@@ -153,7 +165,16 @@ export class ProbeClient {
     return ok(response).items ?? [];
   }
 
-  /** Child events stay enveloped in `events`. */
+  public history(through: number, callId?: string): Promise<ResponseEvent> {
+    return this.send({
+      type: "history",
+      sessionId: this.sessionId ?? "",
+      through,
+      ...(callId === undefined ? {} : { callId }),
+    });
+  }
+
+  /** Child events stay enveloped in `events`; the first fresh frame carries `start`. */
   public watchSubagent(callId: string, fromSeq = 0): Promise<ResponseEvent> {
     return this.send({
       type: "watch_subagent",
@@ -321,15 +342,16 @@ export class ProbeClient {
     this.socket = undefined;
   }
 
-  private receive(raw: string): void {
+  private receive(raw: string): boolean {
     const frame = JSON.parse(raw) as ServerEvent;
     if (frame.type === "replay") {
       for (const event of frame.events) {
         this.dispatch(event);
       }
-      return;
+      return frame.events.at(-1)?.type === "session_state";
     }
     this.dispatch(frame);
+    return false;
   }
 
   private dispatch(event: ServerEvent): void {

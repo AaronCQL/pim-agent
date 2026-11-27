@@ -1,10 +1,11 @@
 import "../test/dom";
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { flush } from "solid-js";
 
 import type { ToolView } from "#core/view/ViewBlock";
 import type {
+  DurableEvent,
   ResponseEvent,
   SearchHitView,
   ServerEvent,
@@ -46,12 +47,13 @@ function toolRow(target: SessionStore, callId: string): ToolRow | undefined {
   return row?.kind === "tool" ? row : undefined;
 }
 
-function attached(sessionId: string, head = 0): ServerEvent {
+function attached(sessionId: string, head = 0, start = 0): ServerEvent {
   return {
     type: "attached",
     sessionId,
     cwd: "/repo",
     head,
+    start,
     pimVersion: "1.2.3",
     piVersion: "0.9.0",
   };
@@ -732,6 +734,393 @@ describe("switching", () => {
   });
 });
 
+function historyMessage(
+  seq: number,
+  text = `message ${seq}`
+): Extract<DurableEvent, { type: "message" }> {
+  return {
+    seq,
+    type: "message",
+    messageId: `m${seq}`,
+    role: "user",
+    text,
+    timestamp: 0,
+  };
+}
+
+function historyPage(
+  start: number,
+  ...events: readonly DurableEvent[]
+): ResponseEvent {
+  return {
+    type: "response",
+    id: "history",
+    success: true,
+    history: { start, events },
+  };
+}
+
+for (const kind of ["session", "subagent"] as const) {
+  describe(`${kind} history`, () => {
+    const callId = kind === "subagent" ? "child" : undefined;
+
+    async function open() {
+      const target = store();
+      const sent = spyOn(target.client, "send").mockResolvedValue({
+        type: "response",
+        id: "watch",
+        success: true,
+      });
+      const latest = [historyMessage(20), historyMessage(29)];
+      if (callId === undefined) {
+        feed(target, attached("s1", 29, 12), ...latest);
+      } else {
+        feed(target, attached("s1"));
+        const watching = target.watch(callId);
+        feed(target, {
+          type: "subagent_events",
+          callId,
+          watchId: sent.mock.calls[0]![0].id!,
+          start: 12,
+          events: latest,
+        });
+        await watching;
+        flush();
+        expect(sent).toHaveBeenCalledWith({
+          type: "watch_subagent",
+          id: target.state.subagent?.watchId,
+          sessionId: "s1",
+          callId,
+          fromSeq: 0,
+        });
+      }
+      sent.mockClear();
+      return {
+        target,
+        sent,
+        transcript: () =>
+          callId === undefined ? target.state : target.state.subagent,
+        command: (through: number) => ({
+          type: "history" as const,
+          sessionId: "s1",
+          ...(callId === undefined ? {} : { callId }),
+          through,
+        }),
+      };
+    }
+
+    test("prepends sparse pages through the old start until zero", async () => {
+      const { target, sent, transcript, command } = await open();
+      expect(transcript()?.start).toBe(12);
+      const attachment = {
+        name: "a.png",
+        url: "/attachment/a.png",
+        isImage: true,
+      };
+      sent
+        .mockResolvedValueOnce(
+          historyPage(4, historyMessage(9), historyMessage(12))
+        )
+        .mockResolvedValueOnce(
+          historyPage(
+            0,
+            {
+              ...historyMessage(2),
+              attachments: [attachment],
+            },
+            historyMessage(4)
+          )
+        );
+
+      await target.loadOlder(callId);
+      flush();
+      expect(transcript()?.start).toBe(4);
+      expect(transcript()?.durable.map(({ seq }) => seq)).toEqual([
+        9, 12, 20, 29,
+      ]);
+
+      await target.loadOlder(callId);
+      flush();
+      expect(transcript()?.start).toBe(0);
+      expect(transcript()?.durable.map(({ seq }) => seq)).toEqual([
+        2, 4, 9, 12, 20, 29,
+      ]);
+      const first = transcript()?.durable[0];
+      expect(first?.type === "message" && first.attachments?.[0]?.url).toBe(
+        `${target.httpUrl}${attachment.url}`
+      );
+      await target.loadOlder(callId);
+      expect(sent.mock.calls).toEqual([[command(12)], [command(4)]]);
+    });
+
+    test("two concurrent loads send one request", async () => {
+      const { target, sent, transcript, command } = await open();
+      const page = Promise.withResolvers<ResponseEvent>();
+      sent.mockReturnValue(page.promise);
+      const first = target.loadOlder(callId);
+      const second = target.loadOlder(callId);
+      expect(second).toBe(first);
+      expect(sent.mock.calls).toEqual([[command(12)]]);
+      page.resolve(historyPage(0, historyMessage(12)));
+      await Promise.all([first, second]);
+      flush();
+      expect(transcript()?.durable.map(({ seq }) => seq)).toEqual([12, 20, 29]);
+    });
+
+    test("drops a page that lands after switching sessions", async () => {
+      const { target, sent, command } = await open();
+      const page = Promise.withResolvers<ResponseEvent>();
+      sent.mockReturnValue(page.promise);
+      const loading = target.loadOlder(callId);
+      expect(sent.mock.calls).toEqual([[command(12)]]);
+      // Use the same boundary so comparing start alone cannot accept the page.
+      feed(target, attached("s2", 29, 12), historyMessage(29));
+      page.resolve(historyPage(0, historyMessage(12)));
+      await loading;
+      flush();
+      expect(target.state.start).toBe(12);
+      expect(target.state.durable).toEqual([historyMessage(29)]);
+      expect(target.state.subagent).toBeUndefined();
+    });
+  });
+}
+
+test("a resume does not replace the session's held start", () => {
+  const target = store();
+  feed(target, attached("s1", 20, 12), historyMessage(20));
+  feed(target, attached("s1", 29, 20), historyMessage(29));
+  expect(target.state.start).toBe(12);
+  expect(target.state.durable.map(({ seq }) => seq)).toEqual([20, 29]);
+});
+
+test("drops a page when the same session's start has moved", async () => {
+  const target = store();
+  const page = Promise.withResolvers<ResponseEvent>();
+  target.client.send = () => page.promise;
+  feed(target, attached("s1", 20, 12));
+  const loading = target.loadOlder();
+  feed(target, attached("s1", 29, 20), historyMessage(29));
+  page.resolve(historyPage(0, historyMessage(12)));
+  await loading;
+  flush();
+  expect(target.state.start).toBe(20);
+  expect(target.state.durable).toEqual([historyMessage(29)]);
+});
+
+test("reopening the same child drops the old watch's page", async () => {
+  const target = store();
+  const page = Promise.withResolvers<ResponseEvent>();
+  target.client.send = async ({ type }) =>
+    type === "history"
+      ? page.promise
+      : {
+          type: "response",
+          id: "watch",
+          success: true,
+        };
+  feed(target, attached("s1"));
+  const tail = {
+    type: "subagent_events",
+    callId: "child",
+    start: 12,
+    events: [historyMessage(29)],
+  } as const;
+  await target.watch("child");
+  feed(target, { ...tail, watchId: target.state.subagent!.watchId });
+  const loading = target.loadOlder("child");
+  target.unwatch();
+  await target.watch("child");
+  feed(target, { ...tail, watchId: target.state.subagent!.watchId });
+  page.resolve(historyPage(0, historyMessage(12)));
+  await loading;
+  flush();
+  expect(target.state.subagent?.start).toBe(12);
+  expect(target.state.subagent?.durable).toEqual([...tail.events]);
+});
+
+test("rewatch resumes after the newest held child event, not the history boundary", async () => {
+  const target = store();
+  const sent = spyOn(target.client, "send").mockResolvedValue({
+    type: "response",
+    id: "watch",
+    success: true,
+  });
+  feed(target, attached("s1"));
+  await target.watch("child");
+  const watchId = target.state.subagent!.watchId;
+  feed(target, {
+    type: "subagent_events",
+    callId: "child",
+    watchId,
+    start: 12,
+    events: [historyMessage(20), historyMessage(29)],
+  });
+  sent.mockResolvedValueOnce(historyPage(4, historyMessage(12)));
+  await target.loadOlder("child");
+  flush();
+  expect(target.state.subagent?.start).toBe(4);
+  sent.mockClear();
+  sent.mockResolvedValueOnce({
+    type: "response",
+    id: "resume",
+    success: true,
+  });
+
+  feed(target, attached("s1"));
+  const rewatchId = target.state.subagent!.watchId;
+  expect(rewatchId).not.toBe(watchId);
+  expect(sent.mock.calls).toEqual([
+    [
+      {
+        type: "watch_subagent",
+        id: rewatchId,
+        sessionId: "s1",
+        callId: "child",
+        fromSeq: 29,
+      },
+    ],
+  ]);
+  await Promise.resolve();
+  const frame = { type: "subagent_events", callId: "child" } as const;
+  feed(
+    target,
+    { ...frame, watchId, events: [historyMessage(30, "stale")] },
+    {
+      ...frame,
+      watchId: rewatchId,
+      events: [historyMessage(29), historyMessage(30)],
+    }
+  );
+  expect(target.state.subagent?.start).toBe(4);
+  expect(target.state.subagent?.durable).toEqual(
+    [12, 20, 29, 30].map((seq) => historyMessage(seq))
+  );
+});
+
+test("a delayed first frame from a closed watch cannot hide a gap in the new watch", async () => {
+  const target = store();
+  const sent = spyOn(target.client, "send").mockResolvedValue({
+    type: "response",
+    id: "watch",
+    success: true,
+  });
+  feed(target, attached("s1"));
+  await target.watch("child");
+  const closedId = sent.mock.calls.at(-1)![0].id!;
+  target.unwatch();
+  await target.watch("child");
+  const currentId = sent.mock.calls.at(-1)![0].id!;
+  expect(currentId).not.toBe(closedId);
+
+  const frame = { type: "subagent_events", callId: "child" } as const;
+  const stale = {
+    ...frame,
+    watchId: closedId,
+    start: 0,
+    events: Array.from({ length: 150 }, (_, i) => historyMessage(i + 2)),
+  };
+  feed(target, stale);
+  expect(target.state.subagent?.start).toBeUndefined();
+  expect(target.state.subagent?.durable).toEqual([]);
+
+  const tail = Array.from({ length: 150 }, (_, i) => historyMessage(i + 202));
+  feed(
+    target,
+    { ...frame, watchId: currentId, start: 201, events: tail },
+    stale
+  );
+  expect(target.state.subagent?.start).toBe(201);
+  expect(target.state.subagent?.durable).toEqual(tail);
+});
+
+test.each([false, true])(
+  "a lost watch response preserves the child (cut frame received: %s)",
+  async (receivedCut) => {
+    const target = store();
+    const answer = Promise.withResolvers<ResponseEvent>();
+    const sent = spyOn(target.client, "send")
+      .mockReturnValueOnce(answer.promise)
+      .mockResolvedValue({
+        type: "response",
+        id: "rewatch",
+        success: true,
+      });
+    try {
+      feed(target, attached("s1"));
+      const watching = target.watch("child");
+      const frame = {
+        type: "subagent_events",
+        callId: "child",
+        watchId: sent.mock.calls[0]![0].id!,
+        start: 12,
+        events: [historyMessage(29)],
+      } as const;
+      expect(target.state.subagent?.start).toBeUndefined();
+      if (receivedCut) {
+        feed(target, frame);
+      }
+      expect(target.state.subagent?.start).toBe(receivedCut ? 12 : undefined);
+      if (!receivedCut) {
+        await target.loadOlder("child");
+        expect(sent).toHaveBeenCalledTimes(1);
+      }
+      answer.reject(new Error("socket closed"));
+      await watching;
+      flush();
+      expect(target.state.subagent?.durable).toEqual(
+        receivedCut ? [...frame.events] : []
+      );
+
+      feed(target, attached("s1"));
+      expect(sent.mock.calls.at(-1)).toEqual([
+        {
+          type: "watch_subagent",
+          id: target.state.subagent?.watchId,
+          sessionId: "s1",
+          callId: "child",
+          fromSeq: receivedCut ? 29 : 0,
+        },
+      ]);
+    } finally {
+      target.dispose();
+    }
+  }
+);
+
+test("only a refusal of the current watch request closes it", async () => {
+  const target = store();
+  const old = Promise.withResolvers<ResponseEvent>();
+  const current = Promise.withResolvers<ResponseEvent>();
+  const sent = spyOn(target.client, "send")
+    .mockReturnValueOnce(old.promise)
+    .mockReturnValueOnce(current.promise);
+  try {
+    feed(target, attached("s1"));
+    const watching = target.watch("child");
+    flush();
+    feed(target, attached("s1"));
+    expect(sent).toHaveBeenCalledTimes(2);
+    const refusal = {
+      type: "response",
+      id: "watch",
+      success: false,
+      error: "no child log",
+    } as const;
+    old.resolve(refusal);
+    await watching;
+    flush();
+    expect(target.state.subagent?.callId).toBe("child");
+    expect(target.state.error).toBeUndefined();
+    current.resolve(refusal);
+    await Promise.resolve();
+    flush();
+    expect(target.state.subagent).toBeUndefined();
+    expect(target.state.error).toBe("no child log");
+  } finally {
+    target.dispose();
+  }
+});
+
 describe("unread", () => {
   test("is the server's answer, and any client reading a session clears it", async () => {
     const target = store();
@@ -1265,6 +1654,28 @@ describe("drafts", () => {
     expect(target.localTitle("d1")).toBe("say hello");
   });
 
+  test("a partial replay neither supplies an opener nor lets the next prompt become one", async () => {
+    held("s1");
+    const target = store();
+    target.client.send = async ({ type }) =>
+      type === "history"
+        ? historyPage(0, historyMessage(12, "actual opening"))
+        : { type: "response", id: "prompt", success: true };
+    feed(target, attached("s1", 20, 12));
+    expect(target.state.unwritten).toBeUndefined();
+
+    await target.prompt("follow-up");
+    flush();
+    expect(target.state.openings).toEqual({});
+    expect(target.localTitle("s1")).toBeUndefined();
+
+    feed(target, historyMessage(20, "a recent prompt"));
+    expect(target.localTitle("s1")).toBeUndefined();
+    await target.loadOlder();
+    flush();
+    expect(target.localTitle("s1")).toBe("actual opening");
+  });
+
   test("the name survives leaving the session it belongs to", async () => {
     held("d1");
     const target = store();
@@ -1335,7 +1746,7 @@ describe("drafts", () => {
       type: "response",
       id: "1",
       success: false,
-      error: "no such session",
+      error: "unknown session: gone",
     });
     target.client.attachTo = async () => {
       target.ingest(attached("fresh"));

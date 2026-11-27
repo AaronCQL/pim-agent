@@ -5,10 +5,8 @@ import type {
   EphemeralEvent,
   QueuedView,
   ServerEvent,
-  StreamEvent,
   SubagentChildView,
 } from "#protocol/ServerEvent";
-import { isDurableEvent } from "#protocol/ServerEvent";
 
 export type LiveTool = {
   readonly callId: string;
@@ -31,8 +29,11 @@ export type LiveMessage = {
 
 export type SubagentTranscript = {
   readonly callId: string;
+  watchId: string;
+  historyAttachment: symbol;
+  /** Unknown until a cut frame arrives. */
+  start: number | undefined;
   durable: DurableEvent[];
-  live: LiveMessage[];
 };
 
 /** A sent message not yet echoed back by the server. */
@@ -68,9 +69,10 @@ function liveMessage(live: LiveMessage[], messageId: string): LiveMessage {
 
 type LiveHolder = { live: LiveMessage[] };
 
-type DurableHolder = LiveHolder & { durable: DurableEvent[] };
-
-type SessionHolder = DurableHolder & { optimistic: OptimisticMessage[] };
+type SessionHolder = LiveHolder & {
+  durable: DurableEvent[];
+  optimistic: OptimisticMessage[];
+};
 
 export function applyLive(target: LiveHolder, event: EphemeralEvent): void {
   switch (event.type) {
@@ -154,23 +156,10 @@ function settleLiveTool(target: LiveHolder, callId: string): void {
 
 export function applyChild(
   target: SubagentTranscript,
-  event: StreamEvent
+  event: DurableEvent
 ): void {
-  if (!isDurableEvent(event)) {
-    applyLive(target, event);
-    return;
-  }
-  // A re-opened watch replays from the start; skip what we already have.
-  if (event.seq <= (target.durable.at(-1)?.seq ?? 0)) {
-    return;
-  }
-  applyDurable(target, event);
-}
-
-function applyDurable(target: DurableHolder, event: DurableEvent): void {
-  target.durable.push(event);
-  if (event.type === "tool_result") {
-    settleLiveTool(target, event.callId);
+  if (event.seq > (target.durable.at(-1)?.seq ?? 0)) {
+    target.durable.push(event);
   }
 }
 
@@ -179,8 +168,10 @@ export function ingestDurable(
   target: SessionHolder,
   event: DurableEvent
 ): void {
-  applyDurable(target, event);
-  if (event.type === "message" && event.role === "user") {
+  target.durable.push(event);
+  if (event.type === "tool_result") {
+    settleLiveTool(target, event.callId);
+  } else if (event.type === "message" && event.role === "user") {
     // The server may prepend taken-back queued text. A message matching no row came from another
     // surface, or was expanded from a template; the latter is cleared once the turn goes idle.
     const at = target.optimistic.findIndex(
@@ -240,17 +231,21 @@ function sameQueued(row: OptimisticMessage, queued: QueuedView): boolean {
   );
 }
 
-/** The first durable user message, else the first optimistic one. */
-export function openingMessage(
-  durable: readonly DurableEvent[],
-  optimistic: readonly OptimisticMessage[]
-): string | undefined {
-  for (const event of durable) {
+/** The opening text, if the beginning of the transcript is loaded. */
+export function openingMessage(target: {
+  readonly start: number;
+  readonly durable: readonly DurableEvent[];
+  readonly optimistic: readonly OptimisticMessage[];
+}): string | undefined {
+  if (target.start > 0) {
+    return undefined;
+  }
+  for (const event of target.durable) {
     if (event.type === "message" && event.role === "user") {
       return event.text || namesOf(event.attachments);
     }
   }
-  const first = optimistic[0];
+  const first = target.optimistic[0];
   return first && (first.text || namesOf(first.attachments));
 }
 

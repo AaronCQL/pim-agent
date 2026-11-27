@@ -19,7 +19,7 @@ import type {
   SubagentChildView,
 } from "#protocol/ServerEvent";
 import { attachmentView } from "./AttachmentEndpoint";
-import { SessionProjection } from "./SessionProjection";
+import { SessionProjection, type TranscriptPage } from "./SessionProjection";
 import { SubagentChild } from "./SubagentChild";
 
 export type StreamListener = (event: ServerEvent) => void;
@@ -255,7 +255,19 @@ export class SessionStream implements SessionUi {
   /** Projects and broadcasts new entries; returns the head. */
   public async refresh(): Promise<number> {
     await this.flushDurable();
+    return this.head;
+  }
+
+  public get head(): number {
     return this.projection.head;
+  }
+
+  public cutBefore(through: number): number {
+    return this.projection.cutBefore(through);
+  }
+
+  public page(through: number): TranscriptPage {
+    return this.projection.page(through);
   }
 
   public subscribe(listener: StreamListener): () => void {
@@ -440,7 +452,15 @@ export class SessionStream implements SessionUi {
 
   /** The durable tail after `fromSeq`, then the in-flight turn coalesced, then state. */
   public async replay(fromSeq: number): Promise<readonly StreamEvent[]> {
-    await Promise.all([this.flushDurable(), this.readLease()]);
+    await this.prepareReplay();
+    return this.snapshot(fromSeq);
+  }
+
+  public async prepareReplay(): Promise<void> {
+    await Promise.all([this.refresh(), this.readLease()]);
+  }
+
+  public snapshot(fromSeq: number): readonly StreamEvent[] {
     return [...this.projection.since(fromSeq), ...this.inFlight()];
   }
 
@@ -947,7 +967,7 @@ export class SessionStream implements SessionUi {
       .catch(() => {});
   }
 
-  // One frame, so a retire never arrives apart from the durable message replacing it.
+  // Put each retire immediately after its replacement so they stay in the same chunk.
   private async drainDurable(): Promise<void> {
     await this.projection.drain();
     const fresh = this.projection.since(this.sentSeq);

@@ -135,6 +135,10 @@ export type SessionState = {
   repoRevision: string;
   /** Bumped when an agent may have changed files anywhere under `cwd`. */
   filesRevision: number;
+  /** Changes on each successful attachment, including resumes. */
+  historyAttachment: symbol | undefined;
+  /** Older events, if any, end at this inclusive seq. */
+  start: number;
   durable: DurableEvent[];
   live: LiveMessage[];
   /** Durable message id → the live id it streamed as, so its row survives the swap. */
@@ -244,6 +248,11 @@ export class SessionStore {
   private readonly detachWake: () => void;
   /** `record:key` of optimistic writes still awaiting an answer; listings must not overwrite them. */
   private readonly guessed = new Set<string>();
+  /** Switching sessions or replacing a watch gives it a new durable array. */
+  private readonly historyInFlight = new WeakMap<
+    DurableEvent[],
+    Promise<void>
+  >();
 
   public constructor(options: SessionStoreOptions) {
     this.update = new Reload(options.url, options.reloadPage);
@@ -280,6 +289,8 @@ export class SessionStore {
       behind: 0,
       repoRevision: "",
       filesRevision: 0,
+      historyAttachment: undefined,
+      start: 0,
       durable: [],
       live: [],
       streamedAs: {},
@@ -326,11 +337,7 @@ export class SessionStore {
         });
       },
       onRefused: (response) => {
-        void this.recover(response).catch((error: unknown) => {
-          this.setState((draft) => {
-            draft.error = (error as Error).message;
-          });
-        });
+        void this.recover(response).catch(() => undefined);
       },
     });
     this.files = new RemoteFilePickerSuggestionEngine(
@@ -355,8 +362,17 @@ export class SessionStore {
       return;
     }
     const unwritten = this.state.unwritten;
-    if (!unwritten || this.client.sessionId !== unwritten.sessionId) {
-      throw new Error(response.error ?? "attach was refused");
+    if (
+      !unwritten ||
+      this.client.sessionId !== unwritten.sessionId ||
+      response.error !== `unknown session: ${unwritten.sessionId}`
+    ) {
+      const error = response.error ?? "attach was refused";
+      this.setState((draft) => {
+        draft.loading = false;
+        draft.error = error;
+      });
+      throw new Error(error);
     }
     await this.restart(unwritten);
   }
@@ -525,8 +541,7 @@ export class SessionStore {
     let rowId = "";
     let opened: string | undefined;
     this.setState((draft) => {
-      const opens =
-        openingMessage(draft.durable, draft.optimistic) === undefined;
+      const opens = draft.start === 0 && openingMessage(draft) === undefined;
       const growing = busy
         ? draft.optimistic.find((pending) => pending.queued)
         : undefined;
@@ -623,10 +638,17 @@ export class SessionStore {
   }
 
   public async watch(callId: string): Promise<void> {
+    const watched: SubagentTranscript = {
+      callId,
+      watchId: this.client.commandId(),
+      historyAttachment: Symbol(),
+      start: undefined,
+      durable: [],
+    };
     this.setState((draft) => {
-      draft.subagent = { callId, durable: [], live: [] };
+      draft.subagent = watched;
     });
-    await this.sendWatch(callId, 0);
+    await this.sendWatch(watched, this.attached(), 0);
   }
 
   public unwatch(): void {
@@ -643,25 +665,78 @@ export class SessionStore {
       .catch(() => undefined);
   }
 
-  private async sendWatch(callId: string, fromSeq: number): Promise<void> {
+  private async sendWatch(
+    { callId, watchId }: Pick<SubagentTranscript, "callId" | "watchId">,
+    sessionId: string,
+    fromSeq: number
+  ): Promise<void> {
+    let response: ResponseEvent;
     try {
-      const response = await this.client.send({
+      response = await this.client.send({
         type: "watch_subagent",
-        sessionId: this.state.sessionId,
+        id: watchId,
+        sessionId,
         callId,
         fromSeq,
       });
-      if (!response.success) {
-        throw new Error(response.error ?? "the server refused the watch");
-      }
-    } catch (error) {
-      this.setState((draft) => {
-        if (draft.subagent?.callId === callId) {
-          draft.subagent = undefined;
-        }
-        draft.error = (error as Error).message;
-      });
+    } catch {
+      return;
     }
+    this.setState((draft) => {
+      if (draft.subagent?.watchId !== watchId) {
+        return;
+      }
+      if (response.success === false) {
+        draft.subagent = undefined;
+        draft.error = response.error ?? "the server refused the watch";
+      } else if (fromSeq > 0) {
+        draft.subagent.historyAttachment = Symbol();
+      }
+    });
+  }
+
+  public loadOlder(callId?: string): Promise<void> {
+    const target = historyTarget(this.state, callId);
+    if (!target || target.start === undefined || target.start === 0) {
+      return Promise.resolve();
+    }
+    const { durable, start } = target;
+    const inFlight = this.historyInFlight.get(durable);
+    if (inFlight) {
+      return inFlight;
+    }
+    const sessionId = this.state.sessionId;
+    const loading = this.client
+      .send({
+        type: "history",
+        sessionId,
+        ...(callId === undefined ? {} : { callId }),
+        through: start,
+      })
+      .then((response) => {
+        const page = response.history;
+        if (!response.success || !page) {
+          throw new Error(response.error ?? "could not load earlier messages");
+        }
+        this.setState((draft) => {
+          const transcript = historyTarget(draft, callId);
+          if (transcript?.durable !== durable || transcript.start !== start) {
+            return;
+          }
+          if (page.events.length > 0) {
+            transcript.durable = [
+              ...page.events.map((event) => resolveUrls(event, this.absolute)),
+              ...transcript.durable,
+            ];
+          }
+          transcript.start = page.start;
+        });
+      })
+      .finally(() => {
+        this.historyInFlight.delete(durable);
+      });
+    this.historyInFlight.set(durable, loading);
+    return loading;
   }
 
   public async pickFiles(
@@ -1424,6 +1499,7 @@ export class SessionStore {
           // The same session resumes; a different one starts over.
           if (draft.sessionId !== event.sessionId) {
             draft.durable = [];
+            draft.subagent = undefined;
             draft.optimistic = [];
             draft.jobs = [];
             draft.agent = draft.activity[event.sessionId] ?? "idle";
@@ -1432,6 +1508,10 @@ export class SessionStore {
             draft.turnElapsedMs = undefined;
             draft.interrupted = false;
             draft.loading = event.head > 0;
+          }
+          draft.historyAttachment = Symbol();
+          if (draft.durable.length === 0) {
+            draft.start = event.start;
           }
           // The replay re-sends any dialog still open.
           draft.notices = [];
@@ -1447,8 +1527,10 @@ export class SessionStore {
           draft.streamedAs = {};
           draft.error = undefined;
         });
-        this.drafts.claim(event.sessionId, event.cwd);
-        this.rewatch(previous, event.sessionId);
+        this.drafts.claim(event.sessionId, event.cwd, event.start > 0);
+        if (previous === event.sessionId) {
+          this.rewatch(event.sessionId);
+        }
         return;
       }
       case "message_retire":
@@ -1475,11 +1557,17 @@ export class SessionStore {
       case "subagent_events":
         this.setState((draft) => {
           const watched = draft.subagent;
-          if (watched?.callId !== event.callId) {
+          if (
+            watched?.callId !== event.callId ||
+            watched.watchId !== event.watchId
+          ) {
             return;
           }
           for (const inner of event.events) {
             applyChild(watched, resolveUrls(inner, this.absolute));
+          }
+          if (event.start !== undefined) {
+            watched.start = event.start;
           }
         });
         return;
@@ -1622,18 +1710,21 @@ export class SessionStore {
     }
   }
 
-  private rewatch(previous: string, sessionId: string): void {
+  private rewatch(sessionId: string): void {
     const watched = this.state.subagent;
-    if (!watched) {
-      return;
-    }
-    if (previous !== sessionId) {
+    if (watched) {
+      const fromSeq =
+        watched.start === undefined ? 0 : (watched.durable.at(-1)?.seq ?? 0);
+      const watchId = this.client.commandId();
       this.setState((draft) => {
-        draft.subagent = undefined;
+        draft.subagent!.watchId = watchId;
       });
-      return;
+      void this.sendWatch(
+        { callId: watched.callId, watchId },
+        sessionId,
+        fromSeq
+      );
     }
-    void this.sendWatch(watched.callId, 0);
   }
 
   /** Removes one send from its optimistic row, and the row once empty. */
@@ -1671,6 +1762,14 @@ export class SessionStore {
       draft.optimistic = draft.optimistic.filter((pending) => !pending.queued);
     });
   }
+}
+
+function historyTarget(state: SessionState, callId: string | undefined) {
+  if (callId === undefined) {
+    return state;
+  }
+  const watched = state.subagent;
+  return watched?.callId === callId ? watched : undefined;
 }
 
 function setJobs(draft: SessionState, jobs: readonly JobView[]): void {

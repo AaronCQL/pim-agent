@@ -123,6 +123,7 @@ test("a page built from another version still updates the server rather than onl
     sessionId: store.state.sessionId,
     cwd: harness.tmp,
     head: 0,
+    start: 0,
     pimVersion: "0.0.0-elsewhere",
     piVersion: "0.0.0",
   });
@@ -246,6 +247,7 @@ test("a tab from another build is told which half is behind", () => {
     sessionId: "s1",
     cwd: harness.tmp,
     head: 0,
+    start: 0,
     pimVersion: "9.9.9",
     piVersion: "0.9.0",
   });

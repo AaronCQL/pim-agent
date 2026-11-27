@@ -2,7 +2,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Type } from "typebox";
 
 import { SessionRegistry } from "#core/session/SessionRegistry";
@@ -10,7 +10,9 @@ import { SubagentLogs } from "#core/shared/SubagentLogs";
 import { Tools, type PimToolDefinition } from "#core/shared/Tools";
 import { until } from "#core/shared/fixtures/wait";
 import { isDurableEvent, type ServerEvent } from "#protocol/ServerEvent";
+import { TranscriptFixture } from "./fixtures/TranscriptFixture";
 import { ProbeClient } from "./ProbeClient";
+import { PAGE_EVENTS } from "./SessionProjection";
 import { WsGateway } from "./WsGateway";
 
 const CALL_ID = "call_1|fc_1";
@@ -356,11 +358,123 @@ test("resumes a watch from `fromSeq` rather than replaying it", async () => {
   await probe.prompt("delegate this");
   await idle(probe, mark);
 
-  await probe.watchSubagent(CALL_ID, 2);
+  const response = await probe.watchSubagent(CALL_ID, 2);
 
-  expect(seqsOf(watched(probe)[0] ?? [])).toEqual([3]);
-  expect(textsOf(watched(probe)[0] ?? [])).toEqual([CHILD_ANSWER]);
+  expect(response.success).toBe(true);
+  const frame = probe.events.find((event) => event.type === "subagent_events")!;
+  expect(frame).not.toHaveProperty("start");
+  expect(seqsOf(frame.events)).toEqual([3]);
+  expect(textsOf(frame.events)).toEqual([CHILD_ANSWER]);
 });
+
+test("a fresh watch replays only the child tail and history pages its log", async () => {
+  const probe = await connect();
+  await TranscriptFixture.write(
+    SubagentLogs.pathFor(parentSessionId, CALL_ID)!,
+    "child-transcript",
+    tmp,
+    PAGE_EVENTS
+  );
+
+  const response = await probe.watchSubagent(CALL_ID);
+  expect(response.success).toBe(true);
+  expect(response).not.toHaveProperty("start");
+  const frame = probe.events.find((event) => event.type === "subagent_events")!;
+  expect(frame.watchId).toBe(response.id);
+  const start = frame.start!;
+  expect(start).toBe(PAGE_EVENTS + 1);
+  const tail = frame.events;
+  expect(tail).toHaveLength(PAGE_EVENTS);
+  expect(seqsOf(tail)[0]).toBe(start + 1);
+
+  const older = await probe.history(start, CALL_ID);
+  expect(older.success).toBe(true);
+  expect(older.history?.start).toBe(0);
+  expect(seqsOf([...(older.history?.events ?? []), ...tail])).toEqual(
+    Array.from({ length: 2 * PAGE_EVENTS }, (_, index) => index + 2)
+  );
+  expect(watched(probe)).toHaveLength(1);
+});
+
+test("child history is available only for the current watch", async () => {
+  const probe = await connect();
+  const otherCall = "call_other";
+  await writeChild(CALL_ID, "user", TASK);
+  await writeChild(otherCall, "user", "a different task");
+  expect((await probe.watchSubagent(CALL_ID)).success).toBe(true);
+
+  const wrong = await probe.history(3, otherCall);
+  expect(wrong.success).toBe(false);
+  expect(wrong.error).toContain("not watching call");
+  expect(wrong.history).toBeUndefined();
+
+  await probe.unwatchSubagent(CALL_ID);
+  const unwatched = await probe.history(3, CALL_ID);
+  expect(unwatched.success).toBe(false);
+  expect(unwatched.error).toContain("not watching call");
+});
+
+test.each(["another watch", "unwatch", "reattach"] as const)(
+  "%s supersedes a watch waiting for its log",
+  async (replacement) => {
+    const probe = await connect();
+    const otherCall = "call_other";
+    await writeChild(CALL_ID, "user", TASK);
+    await writeChild(otherCall, "user", "a different task");
+    const path = SubagentLogs.pathFor(parentSessionId, CALL_ID)!;
+    const file = Bun.file(path);
+    const prototype = Object.getPrototypeOf(file) as Pick<
+      Bun.BunFile,
+      "exists"
+    >;
+    const exists = prototype.exists;
+    const checking = Promise.withResolvers<void>();
+    const checked = Promise.withResolvers<boolean>();
+    const spy = spyOn(prototype, "exists").mockImplementation(function (
+      this: Bun.BunFile
+    ) {
+      if (this.name === path) {
+        checking.resolve();
+        return checked.promise;
+      }
+      return exists.call(this);
+    });
+
+    try {
+      const pending = probe.watchSubagent(CALL_ID);
+      await checking.promise;
+
+      switch (replacement) {
+        case "another watch":
+          expect((await probe.watchSubagent(otherCall)).success).toBe(true);
+          break;
+        case "unwatch":
+          expect((await probe.unwatchSubagent(CALL_ID)).success).toBe(true);
+          break;
+        case "reattach":
+          expect(
+            (await probe.send({ type: "attach", cwd: tmp, fromSeq: 0 })).success
+          ).toBe(true);
+          expect(probe.sessionId).not.toBe(parentSessionId);
+          break;
+      }
+      checked.resolve(true);
+      expect((await pending).success).toBe(false);
+      expect(watched(probe).flatMap(textsOf)).toEqual(
+        replacement === "another watch" ? ["a different task"] : []
+      );
+      const stale = await probe.history(2, CALL_ID);
+      expect(stale.success).toBe(false);
+      expect(stale.history).toBeUndefined();
+      if (replacement === "another watch") {
+        expect((await probe.history(2, otherCall)).success).toBe(true);
+      }
+    } finally {
+      checked.resolve(true);
+      spy.mockRestore();
+    }
+  }
+);
 
 test("a watch opened before the child's first line still reads it", async () => {
   const probe = await connect();

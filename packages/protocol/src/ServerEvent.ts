@@ -153,8 +153,10 @@ export type EphemeralEvent =
       readonly type: "attached";
       readonly sessionId: string;
       readonly cwd: string;
-      /** Highest durable `seq` at attach time. */
+      /** Highest projected line ordinal at attach, even if it emitted no event. */
       readonly head: number;
+      /** Replay starts after this `seq`. On a fresh attach it is the history cut; on resume it echoes `fromSeq`. */
+      readonly start: number;
       /** A client built from another version should reload. */
       readonly pimVersion: string;
       readonly piVersion: string;
@@ -214,11 +216,15 @@ export type EphemeralEvent =
       readonly scope: "files" | "commands" | "all";
       readonly cwd: string;
     }
-  /** Sent only to the watching connection; never resumed. */
+  /** Sent only to the watching connection. */
   | {
       readonly type: "subagent_events";
       readonly callId: string;
-      readonly events: readonly StreamEvent[];
+      /** The `id` of the `watch_subagent` command that opened this watch. */
+      readonly watchId: string;
+      /** On the first frame of a fresh watch only: replay starts after this `seq`. */
+      readonly start?: number;
+      readonly events: readonly DurableEvent[];
     }
   | { readonly type: "turn_end"; readonly stats: TurnStats }
   /** The session's running background subagents, oldest first; replaces the previous list. */
@@ -434,6 +440,11 @@ export type ResponseEvent = {
   readonly found?: FoundFiles;
   /** For `read_file`. */
   readonly file?: FileContent;
+  /** For `history`: `start < seq <= through`, oldest first; `start` is 0 at the beginning. */
+  readonly history?: {
+    readonly events: readonly DurableEvent[];
+    readonly start: number;
+  };
   /** For `cancel` and `dequeue`: queued messages handed back to the client. */
   readonly restored?: readonly string[];
   /** For `user_message`: an extension command ran, so no turn started. */

@@ -24,6 +24,7 @@ const ATTACHED: ServerEvent = {
   type: "attached",
   ...TARGET,
   head: 0,
+  start: 0,
   pimVersion: version,
   piVersion: "0.9.0",
 };

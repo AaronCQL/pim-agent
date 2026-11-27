@@ -362,6 +362,7 @@ function attach(store: SessionStore, sessionId: string, cwd: string): void {
     sessionId,
     cwd,
     head: 0,
+    start: 0,
     pimVersion: "1.2.3",
     piVersion: "0.9.0",
   });

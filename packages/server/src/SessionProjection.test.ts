@@ -16,7 +16,11 @@ import { SubagentResult } from "#core/extensions/subagent/SubagentResult";
 import { SubagentLogs } from "#core/shared/SubagentLogs";
 import { Tools } from "#core/shared/Tools";
 import type { DurableEvent } from "#protocol/ServerEvent";
-import { SessionProjection } from "./SessionProjection";
+import {
+  MAX_PAGE_EVENTS,
+  PAGE_EVENTS,
+  SessionProjection,
+} from "./SessionProjection";
 
 const FIXTURE = join(
   import.meta.dir,
@@ -181,6 +185,161 @@ test("replays only what a cursor has not seen, and drains once", async () => {
   expect(p.since(5).map((event) => event.seq)).toEqual([6, 7]);
   expect(p.since(7)).toEqual([]);
   expect(await p.drain()).toEqual([]);
+});
+
+const USER = { role: "user", content: "hello" };
+const ASSISTANT = { role: "assistant", content: [] };
+
+test("a small page includes all events through its inclusive seq", async () => {
+  const p = projection();
+  const full = await p.drain();
+
+  expect(p.page(Infinity)).toEqual({ start: 0, events: full });
+  expect(p.page(6)).toEqual({ start: 0, events: full.slice(0, 3) });
+  expect(p.page(3)).toEqual({ start: 0, events: [] });
+});
+
+test("a page keeps the whole turn that takes it past the target", async () => {
+  const p = await logOf(
+    USER,
+    ASSISTANT,
+    USER,
+    ...Array.from({ length: PAGE_EVENTS }, () => ASSISTANT)
+  );
+  const full = await p.drain();
+
+  expect(p.cutBefore(Infinity)).toBe(2);
+  expect(p.cutBefore(2)).toBe(0);
+  expect(p.page(Infinity)).toEqual({ start: 2, events: full.slice(2) });
+});
+
+test.each([MAX_PAGE_EVENTS - 2, MAX_PAGE_EVENTS - 1, MAX_PAGE_EVENTS])(
+  "whole turns and MAX_PAGE_EVENTS take precedence over the target (%i + 2 events)",
+  async (olderSize) => {
+    const p = await logOf(
+      USER,
+      ...Array.from({ length: olderSize - 1 }, () => ASSISTANT),
+      USER,
+      ASSISTANT
+    );
+    const full = await p.drain();
+    const tail = p.page(Infinity);
+
+    const first = full.length <= MAX_PAGE_EVENTS ? 0 : olderSize;
+    expect(tail).toEqual({ start: first, events: full.slice(first) });
+    expect(p.page(tail.start)).toEqual({
+      start: 0,
+      events: full.slice(0, first),
+    });
+  }
+);
+
+function toolCall(id: string): Record<string, unknown> {
+  return {
+    role: "assistant",
+    content: [{ type: "toolCall", id, name: "shell", arguments: {} }],
+  };
+}
+
+function toolResult(id: string): Record<string, unknown> {
+  return {
+    role: "toolResult",
+    toolCallId: id,
+    toolName: "shell",
+    isError: false,
+    content: [],
+  };
+}
+
+test("an oversized turn without assistant text cuts at the first assistant within budget", async () => {
+  const p = await logOf(
+    USER,
+    ...Array.from({ length: MAX_PAGE_EVENTS / 2 + 1 }, (_, i) => [
+      toolCall(`call-${i}`),
+      toolResult(`call-${i}`),
+    ]).flat(),
+    ASSISTANT
+  );
+  const full = await p.drain();
+  const budget = full.length - MAX_PAGE_EVENTS;
+
+  expect(full[budget]?.type).toBe("tool_result");
+  const tail = p.page(Infinity);
+  expect(tail).toEqual({
+    start: full[budget]!.seq,
+    events: full.slice(budget + 1),
+  });
+  expect(p.page(tail.start).events).toEqual(full.slice(0, budget + 1));
+});
+
+test("an oversized turn prefers the first assistant with text to a tool-only assistant", async () => {
+  const text = { role: "assistant", content: [{ type: "text", text: "next" }] };
+  const p = await logOf(
+    USER,
+    ...Array.from({ length: MAX_PAGE_EVENTS / 2 }, (_, i) => [
+      toolCall(`call-${i}`),
+      toolResult(`call-${i}`),
+    ]).flat(),
+    text,
+    toolCall("last"),
+    toolResult("last"),
+    text
+  );
+  const full = await p.drain();
+  const firstText = MAX_PAGE_EVENTS + 1;
+
+  expect(p.page(Infinity)).toEqual({
+    start: full[firstText - 1]!.seq,
+    events: full.slice(firstText),
+  });
+});
+
+test("an oversized run of notices with no turn boundary cuts at the budget", async () => {
+  const p = await entriesOf(
+    ...Array.from({ length: MAX_PAGE_EVENTS + 1 }, () => ({
+      type: "compaction",
+    }))
+  );
+  const full = await p.drain();
+
+  expect(p.page(Infinity)).toEqual({ start: 1, events: full.slice(1) });
+});
+
+test("a page exceeds MAX_PAGE_EVENTS to keep one assistant's tool calls and results together", async () => {
+  const p = await logOf(
+    USER,
+    toolCall("call"),
+    ...Array.from({ length: MAX_PAGE_EVENTS }, () => toolResult("call"))
+  );
+  const full = await p.drain();
+
+  expect(p.page(Infinity)).toEqual({ start: 1, events: full.slice(1) });
+});
+
+test("paging through start reconstructs the sparse durable log without gaps or duplicates", async () => {
+  const p = await entriesOf(
+    ...Array.from({ length: PAGE_EVENTS + 17 }, () => [
+      { type: "message", message: USER },
+      { type: "custom" },
+      { type: "message", message: ASSISTANT },
+      { type: "custom" },
+    ]).flat()
+  );
+  await p.drain();
+
+  const pages = [];
+  let through = Infinity;
+  for (;;) {
+    const page = p.page(through);
+    pages.unshift(page.events);
+    if (page.start === 0) {
+      break;
+    }
+    expect(page.start).toBeLessThan(through);
+    through = page.start;
+  }
+  expect(pages).toHaveLength(3);
+  expect(pages.flat()).toEqual([...p.since(0)]);
 });
 
 test("an unwritten session file projects nothing", async () => {

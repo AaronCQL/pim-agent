@@ -556,9 +556,11 @@ class FrameRecorder {
   private readonly server: ReturnType<typeof Bun.serve>;
   // Frames sent before the next `attached`.
   public readonly ahead: ServerEvent[] = [];
+  public head = 0;
+  public start = 0;
   /** Records frames but answers none, like a socket the network dropped silently. */
   public muted = false;
-  public refusing = false;
+  public refusal: string | undefined;
 
   public constructor() {
     this.server = Bun.serve({
@@ -595,6 +597,12 @@ class FrameRecorder {
     return this.frames.filter((frame) => frame.type === type);
   }
 
+  public emit(event: ServerEvent): void {
+    for (const socket of this.sockets) {
+      socket.send(JSON.stringify(event));
+    }
+  }
+
   // Closes the client's sockets without stopping the server.
   public drop(): void {
     for (const socket of this.sockets) {
@@ -612,13 +620,13 @@ class FrameRecorder {
     if (this.muted) {
       return;
     }
-    if (frame.type === "attach" && this.refusing) {
+    if (frame.type === "attach" && this.refusal !== undefined) {
       socket.send(
         JSON.stringify({
           type: "response",
           id: frame.id,
           success: false,
-          error: "no such session",
+          error: this.refusal,
         })
       );
       return;
@@ -632,7 +640,8 @@ class FrameRecorder {
           type: "attached",
           sessionId: "s1",
           cwd: "/repo",
-          head: 0,
+          head: this.head,
+          start: frame.fromSeq || this.start,
           pimVersion: "1.2.3",
           piVersion: "0.9.0",
         })
@@ -664,6 +673,45 @@ function client(
   clients.push(one);
   return one;
 }
+
+test("consecutive replay frames keep loading until the final session state", async () => {
+  const server = record();
+  server.head = 4;
+  const store = new SessionStore({ url: server.url });
+  stores.push(store);
+  await store.connect();
+
+  const notices = [2, 3, 4].map((seq) => ({
+    type: "notice" as const,
+    seq,
+    severity: "info" as const,
+    text: `notice ${seq}`,
+  }));
+  for (const notice of notices.slice(0, 2)) {
+    server.emit({ type: "replay", events: [notice] });
+    await until(() => store.client.seq === notice.seq, "the next replay chunk");
+    expect(store.state.loading).toBe(true);
+  }
+
+  server.emit({
+    type: "replay",
+    events: [
+      notices[2]!,
+      {
+        type: "session_state",
+        cwd: "/repo",
+        model: "echo",
+        thinking: "off",
+        cost: 0,
+        status: "idle",
+        writable: true,
+      },
+    ],
+  });
+  await until(() => !store.state.loading, "the final session state");
+  expect(store.state.durable).toEqual(notices);
+  expect(store.client.seq).toBe(4);
+});
 
 test("a broadcast that lands inside the attach window is not dropped", async () => {
   const server = record();
@@ -825,6 +873,30 @@ test("a dial that times out is redialled at once, and each miss waits longer", a
   }
 });
 
+test("a socket close before replay rejects pending commands and resumes from the acknowledged cut", async () => {
+  const server = record();
+  server.head = 29;
+  server.start = 12;
+  const one = client(server);
+  await one.connect();
+  server.muted = true;
+
+  const history = one.send({ type: "history", sessionId: "s1", through: 12 });
+  let rejected: unknown;
+  void history.catch((error: unknown) => {
+    rejected = error;
+  });
+  await until(() => server.of("history").length === 1, "the history request");
+  server.muted = false;
+  server.drop();
+  await until(() => server.of("attach").length === 2, "the reconnect");
+  expect(rejected).toEqual(new Error("socket closed"));
+  expect(server.of("attach").map((frame) => frame.fromSeq)).toEqual([0, 12]);
+  expect(
+    (await one.send({ type: "history", sessionId: "s1", through: 12 })).success
+  ).toBe(true);
+});
+
 test("waking skips the wait for the next retry", async () => {
   const server = record();
   const one = new WsClient({
@@ -942,13 +1014,50 @@ test("a reconnect the server refuses is handed back", async () => {
   });
   await one.connect();
 
-  server.refusing = true;
+  server.refusal = "no such session";
   server.drop();
 
   await until(() => refused.length === 1, "the refusal");
   expect(refused).toEqual(["no such session"]);
   expect(one.status).toBe("open");
 });
+
+test.each([false, true])(
+  "a replay refusal reaches the store without retrying (reconnect: %s)",
+  async (reconnect) => {
+    const server = record();
+    const store = new SessionStore({
+      url: server.url,
+      retryMs: 1,
+      ...(reconnect ? {} : { sessionId: "s1" }),
+    });
+    stores.push(store);
+    if (reconnect) {
+      await store.connect();
+      expect(store.state.unwritten?.sessionId).toBe("s1");
+    }
+    server.refusal = "EISDIR: cannot read session lease";
+    if (reconnect) {
+      server.drop();
+      await until(
+        () => store.state.error === server.refusal,
+        "the replay error"
+      );
+    } else {
+      await expect(store.connect()).rejects.toThrow(server.refusal);
+      flush();
+    }
+
+    expect(store.state.error).toBe(server.refusal);
+    expect(store.state.loading).toBe(false);
+    expect(store.state.connection).toBe("open");
+    store.client.wake();
+    await until(() => server.of("attention").length > 0, "the wake probe");
+    expect(server.of("attach").map((frame) => frame.sessionId)).toEqual(
+      reconnect ? [undefined, "s1"] : ["s1"]
+    );
+  }
+);
 
 test("a reconnect whose attach is never answered is dropped and redialled", async () => {
   const server = record();

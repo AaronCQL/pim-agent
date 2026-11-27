@@ -55,6 +55,7 @@ function paint(): Painted {
     sessionId: "s1",
     cwd: "/repo",
     head: 0,
+    start: 0,
     pimVersion: "1.2.3",
     piVersion: "0.9.0",
   });

@@ -16,6 +16,7 @@ function stocked(cwd: string, branch: string, dirtyCount = 3): SessionStore {
     sessionId: "s1",
     cwd,
     head: 0,
+    start: 0,
     pimVersion: "1.2.3",
     piVersion: "0.9.0",
   });

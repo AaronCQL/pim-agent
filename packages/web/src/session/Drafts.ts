@@ -52,7 +52,7 @@ export class Drafts {
   public localTitle(sessionId: string): string | undefined {
     const opening =
       sessionId === this.state.sessionId
-        ? this.firstUserText()
+        ? openingMessage(this.state)
         : this.state.openings[sessionId];
     const title = opening?.trim() || this.draftText(sessionId).trim();
     return title === "" ? undefined : title;
@@ -103,7 +103,7 @@ export class Drafts {
 
   public openingText(unwritten: Unwritten): string | undefined {
     return unwritten.sessionId === this.state.sessionId
-      ? this.firstUserText()
+      ? openingMessage(this.state)
       : undefined;
   }
 
@@ -117,11 +117,16 @@ export class Drafts {
     this.persist(UNWRITTEN_KEY, () => written);
   }
 
-  public claim(sessionId: string, cwd: string): void {
+  public claim(sessionId: string, cwd: string, written: boolean): void {
+    if (written && this.state.unwritten?.sessionId === sessionId) {
+      this.setUnwritten(undefined);
+    }
     if (this.claimed === undefined) {
       return;
     }
-    this.setUnwritten({ sessionId, cwd, sent: false });
+    if (!written) {
+      this.setUnwritten({ sessionId, cwd, sent: false });
+    }
     this.putDraft(sessionId, this.claimed);
     this.claimed = undefined;
   }
@@ -131,10 +136,6 @@ export class Drafts {
     const typed = this.drafts[sessionId] ?? "";
     this.putDraft(sessionId, "");
     return typed;
-  }
-
-  private firstUserText(): string | undefined {
-    return openingMessage(this.state.durable, this.state.optimistic);
   }
 
   private persist(key: string, value: () => string | undefined): void {

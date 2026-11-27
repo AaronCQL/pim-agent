@@ -21,6 +21,16 @@ import type { DurableEvent, ToolCallView } from "#protocol/ServerEvent";
 import { attachmentView } from "./AttachmentEndpoint";
 import { SubagentChild } from "./SubagentChild";
 
+/** Target page size; whole turns and MAX_PAGE_EVENTS take precedence. */
+export const PAGE_EVENTS = 50;
+/** A page exceeds this only for one assistant message's tool calls and their results; a call is never split from its results. */
+export const MAX_PAGE_EVENTS = 2 * PAGE_EVENTS;
+
+export type TranscriptPage = {
+  readonly events: readonly DurableEvent[];
+  readonly start: number;
+};
+
 /** Projects pi's session file into durable events: at most one per line, tagged with the line ordinal. */
 export class SessionProjection {
   private readonly log: EventLog;
@@ -45,17 +55,38 @@ export class SessionProjection {
   }
 
   public since(fromSeq: number): readonly DurableEvent[] {
+    return this.events.slice(this.firstAfter(fromSeq));
+  }
+
+  /** Exclusive start of the page ending at or before `through`. */
+  public cutBefore(through: number): number {
+    const first = pageStart(this.events, this.firstAfter(through));
+    return this.events[first - 1]?.seq ?? 0;
+  }
+
+  public page(through: number): TranscriptPage {
+    const start = this.cutBefore(through);
+    return {
+      events: this.events.slice(
+        this.firstAfter(start),
+        this.firstAfter(through)
+      ),
+      start,
+    };
+  }
+
+  private firstAfter(seq: number): number {
     let low = 0;
     let high = this.events.length;
     while (low < high) {
       const mid = (low + high) >>> 1;
-      if (this.events[mid]!.seq > fromSeq) {
+      if (this.events[mid]!.seq > seq) {
         high = mid;
       } else {
         low = mid + 1;
       }
     }
-    return this.events.slice(low);
+    return low;
   }
 
   /** Reads what pi appended since the last drain. Serialized: overlapping reads would double-project lines. */
@@ -186,6 +217,53 @@ export class SessionProjection {
         return undefined;
     }
   }
+}
+
+/** Aim for PAGE_EVENTS; keep turns whole within MAX_PAGE_EVENTS when possible. */
+function pageStart(events: readonly DurableEvent[], end: number): number {
+  if (end <= PAGE_EVENTS) {
+    return 0;
+  }
+  const budget = Math.max(0, end - MAX_PAGE_EVENTS);
+  let firstTurn = end;
+  for (let index = end - 1; index >= budget; index -= 1) {
+    const event = events[index]!;
+    if (event.type === "message" && event.role === "user") {
+      firstTurn = index;
+      if (end - firstTurn >= PAGE_EVENTS) {
+        return firstTurn;
+      }
+    }
+  }
+  if (budget === 0) {
+    return 0;
+  }
+  return firstTurn < end ? firstTurn : splitTurn(events, budget, end);
+}
+
+function splitTurn(
+  events: readonly DurableEvent[],
+  budget: number,
+  end: number
+): number {
+  let assistant: number | undefined;
+  for (let index = budget; index < end; index += 1) {
+    const event = events[index]!;
+    if (event.type === "message" && event.role === "assistant") {
+      if (event.text !== "") {
+        return index;
+      }
+      assistant ??= index;
+    }
+  }
+  if (assistant !== undefined) {
+    return assistant;
+  }
+  let first = budget;
+  while (first > 0 && events[first]?.type === "tool_result") {
+    first -= 1;
+  }
+  return first;
 }
 
 function subagentResult(

@@ -9,6 +9,7 @@ import { SessionStore } from "../session/SessionStore";
 import { Settings } from "../settings/Settings";
 import type { ServerEvent } from "#protocol/ServerEvent";
 import { mountPoint } from "../test/dom";
+import { fakeIntersection } from "../test/intersection";
 import { job, jobs, result, spawnView } from "../test/jobs";
 import {
   CHILD_PATCH_LINE,
@@ -97,10 +98,12 @@ function settled(): boolean {
   );
 }
 
-function grow(seq: number, text: string): void {
+function grow(seq: number, text: string, start?: number): void {
   store.ingest({
     type: "subagent_events",
     callId: SUBAGENT_CALL_ID,
+    watchId: store.state.subagent!.watchId,
+    start,
     events: [
       {
         seq,
@@ -310,6 +313,53 @@ test("the child's scroller unpins when scrolled up", async () => {
   expect(scroller.classList.contains("[overflow-anchor:none]")).toBe(false);
 });
 
+test("child history targets the watched call and re-arms when rewatch is ready", async () => {
+  const { observers, restore } = fakeIntersection();
+  const ready = { type: "response", id: "watch", success: true } as const;
+  const sent = spyOn(store.client, "send").mockResolvedValue(ready);
+  const host = mountPoint();
+  const dispose = render(() => <SubagentModal store={store} />, host);
+  try {
+    await store.watch(SUBAGENT_CALL_ID);
+    flush();
+    const dialog = modal(host);
+    expect(dialog.textContent).not.toContain("Loading earlier messages");
+
+    grow(29, "latest child reply", 12);
+    sent.mockRejectedValueOnce(new Error("socket closed"));
+    observers.at(-1)!.report(true);
+    const retry = () => dialog.textContent.includes("Retry");
+    await until(retry, "the child history retry");
+
+    const rewatch = Promise.withResolvers<typeof ready>();
+    sent.mockReturnValueOnce(rewatch.promise);
+    const { sessionId, cwd, pimVersion, piVersion } = store.state;
+    store.ingest({
+      type: "attached",
+      sessionId,
+      cwd,
+      head: 0,
+      start: 0,
+      pimVersion: pimVersion!,
+      piVersion: piVersion!,
+    });
+    flush();
+    expect(retry()).toBe(true);
+
+    rewatch.resolve(ready);
+    await until(() => !retry(), "the child rewatch to re-arm history");
+    sent.mockResolvedValueOnce({ ...ready, history: { start: 0, events: [] } });
+    observers.at(-1)!.report(true);
+    expect(sent.mock.calls.at(-1)).toEqual([
+      { type: "history", sessionId, callId: SUBAGENT_CALL_ID, through: 12 },
+    ]);
+  } finally {
+    dispose();
+    sent.mockRestore();
+    restore();
+  }
+});
+
 test("a background job runs in the header until its result, which then speaks for it", async () => {
   const offline = new SessionStore({
     url: "ws://127.0.0.1:1",
@@ -328,6 +378,7 @@ test("a background job runs in the header until its result, which then speaks fo
       sessionId: "s1",
       cwd: "/repo",
       head: 0,
+      start: 0,
       pimVersion: "1.2.3",
       piVersion: "0.9.0",
     },

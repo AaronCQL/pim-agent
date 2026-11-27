@@ -23,6 +23,7 @@ function attached(): ServerEvent {
     sessionId: "s1",
     cwd: "/repo",
     head: 0,
+    start: 0,
     pimVersion: "1.2.3",
     piVersion: "0.9.0",
   };
@@ -183,7 +184,13 @@ test("clicking a row watches that job's log", async () => {
 
   expect(store.state.subagent?.callId).toBe("call_b");
   expect(sent).toEqual([
-    { type: "watch_subagent", sessionId: "s1", callId: "call_b", fromSeq: 0 },
+    {
+      type: "watch_subagent",
+      id: store.state.subagent?.watchId,
+      sessionId: "s1",
+      callId: "call_b",
+      fromSeq: 0,
+    },
   ]);
 });
 

@@ -24,6 +24,7 @@ import { Sidebar } from "./sessions/Sidebar";
 import { SearchModal } from "./sessions/SearchModal";
 import { HideThinking, Settings } from "./settings/Settings";
 import { SettingsModal } from "./settings/SettingsModal";
+import { History } from "./transcript/History";
 import { Skeleton } from "./transcript/Skeleton";
 import { Splash } from "./transcript/Splash";
 import { Jumps } from "./transcript/Jumps";
@@ -233,6 +234,12 @@ export function Shell(props: {
         style={{ "padding-bottom": `calc(${inset()}px + var(--line))` }}
       >
         <Show when={!props.store.state.loading} fallback={<Skeleton />}>
+          <History
+            attachment={props.store.state.historyAttachment}
+            start={props.store.state.start}
+            scroller={reader.scroller}
+            loadOlder={() => props.store.loadOlder()}
+          />
           <Show when={hasTranscript()}>
             <Transcript
               events={props.store.state.durable}

@@ -1,12 +1,12 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Type } from "typebox";
 
 import { makeRepo } from "#core/shared/fixtures/repo";
-import type { CommandDraft } from "#protocol/Command";
+import type { Command, CommandDraft } from "#protocol/Command";
 import { SessionFixture } from "#core/session/fixtures/SessionFixture";
 import { SessionRegistry } from "#core/session/SessionRegistry";
 import { Tools, type PimToolDefinition } from "#core/shared/Tools";
@@ -17,7 +17,9 @@ import {
   type ServerEvent,
   type SessionSummaryView,
 } from "#protocol/ServerEvent";
+import { TranscriptFixture } from "./fixtures/TranscriptFixture";
 import { ProbeClient } from "./ProbeClient";
+import { PAGE_EVENTS } from "./SessionProjection";
 import { WsGateway } from "./WsGateway";
 import { until } from "#core/shared/fixtures/wait";
 
@@ -333,6 +335,160 @@ test("starts a session, prompts, and streams the whole turn", async () => {
   expect(events.map((e) => e.seq)).toEqual(
     events.map((e) => e.seq).sort((a, b) => a - b)
   );
+});
+
+const LONG_SESSION = "long-transcript";
+const LONG_TURNS = PAGE_EVENTS + 17;
+
+async function writeLongTranscript(): Promise<string> {
+  const path = join(agentDir, "sessions", "written", `${LONG_SESSION}.jsonl`);
+  await TranscriptFixture.write(path, LONG_SESSION, tmp, LONG_TURNS);
+  await appendFile(
+    path,
+    `${JSON.stringify({
+      type: "session_info",
+      id: "info",
+      parentId: String(2 * LONG_TURNS - 1),
+      timestamp: "2026-09-07T10:00:00.000Z",
+      name: "Long transcript",
+    })}\n`
+  );
+  return path;
+}
+
+test("a replay error refuses attach without announcing it or closing the socket", async () => {
+  const path = await writeLongTranscript();
+  await mkdir(`${path}.lease`);
+  const probe = new ProbeClient({ url: gateway.url, sessionId: LONG_SESSION });
+  probes.push(probe);
+
+  const response = await probe.connect();
+  expect(response.success).toBe(false);
+  expect(response.error).toContain("EISDIR");
+  expect(probe.events.some((event) => event.type === "attached")).toBe(false);
+  expect(durable(probe)).toEqual([]);
+  expect((await probe.attention(false)).success).toBe(true);
+});
+
+test("fresh attach replays only the tail and history reaches the beginning", async () => {
+  await writeLongTranscript();
+  const probe = await connect({ sessionId: LONG_SESSION });
+  const attached = probe.events.find((event) => event.type === "attached")!;
+  const tail = durable(probe);
+  expect(attached.start).toBeGreaterThan(0);
+  expect(tail).toHaveLength(PAGE_EVENTS);
+  expect(tail[0]?.seq).toBe(attached.start + 1);
+  const lastMessageSeq = 2 * LONG_TURNS + 1;
+  expect(tail.at(-1)?.seq).toBe(lastMessageSeq);
+  expect(attached.head).toBeGreaterThan(lastMessageSeq);
+  expect(probe.events.indexOf(attached)).toBeLessThan(
+    probe.events.indexOf(tail[0]!)
+  );
+
+  const pages = [tail];
+  let start = attached.start;
+  while (start > 0) {
+    const response = await probe.history(start);
+    expect(response.success).toBe(true);
+    const page = response.history!;
+    expect(page.events.at(-1)?.seq).toBe(start);
+    expect(page.start).toBeLessThan(start);
+    pages.unshift(page.events);
+    start = page.start;
+  }
+  expect(pages).toHaveLength(3);
+  expect(pages.flat().map((event) => event.seq)).toEqual(
+    Array.from({ length: 2 * LONG_TURNS }, (_, index) => index + 2)
+  );
+  expect(durable(probe)).toEqual(tail);
+  expect(probe.seq).toBe(lastMessageSeq);
+});
+
+test("resume replays every event after fromSeq even when the tail would cut it", async () => {
+  await writeLongTranscript();
+  const fromSeq = 2;
+  const probe = await connect({ sessionId: LONG_SESSION, fromSeq });
+
+  expect(probe.events.find((event) => event.type === "attached")?.start).toBe(
+    fromSeq
+  );
+  expect(durable(probe).map((event) => event.seq)).toEqual(
+    Array.from(
+      { length: 2 * LONG_TURNS - 1 },
+      (_, index) => fromSeq + 1 + index
+    )
+  );
+});
+
+test("the probe waits for the final replay chunk after the attach response", async () => {
+  const state = {
+    type: "session_state",
+    cwd: tmp,
+    model: "test/echo",
+    thinking: "off",
+    cost: 0,
+    status: "idle",
+    writable: true,
+  } as const;
+  const notice = (seq: number): DurableEvent => ({
+    type: "notice",
+    seq,
+    severity: "info",
+    text: `notice ${seq}`,
+  });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request, self) =>
+      self.upgrade(request, { data: undefined })
+        ? undefined
+        : new Response(null, { status: 400 }),
+    websocket: {
+      message(socket, raw) {
+        const command = JSON.parse(String(raw)) as Command;
+        const send = (event: ServerEvent) => socket.send(JSON.stringify(event));
+        if (command.type === "attach") {
+          send({ type: "replay", events: [notice(2)] });
+          send(state);
+        } else {
+          send({ type: "replay", events: [notice(3), state] });
+        }
+        send({ type: "response", id: command.id, success: true });
+      },
+    },
+  });
+  const probe = new ProbeClient({ url: `ws://127.0.0.1:${server.port}` });
+  try {
+    let connected = false;
+    const connecting = probe.connect().then(() => {
+      connected = true;
+    });
+    await probe.waitFor((event) => event.type === "response");
+    await Promise.resolve();
+    expect(connected).toBe(false);
+    expect(durable(probe)).toEqual([notice(2)]);
+
+    await probe.attention(false);
+    await connecting;
+    expect(durable(probe)).toEqual([notice(2), notice(3)]);
+  } finally {
+    probe.close();
+    await server.stop(true);
+  }
+});
+
+test("history refuses a session the client is not attached to", async () => {
+  await writeLongTranscript();
+  const probe = await connect();
+  const response = await probe.send({
+    type: "history",
+    sessionId: LONG_SESSION,
+    through: PAGE_EVENTS,
+  });
+
+  expect(response.success).toBe(false);
+  expect(response.error).toContain("not attached to session");
+  expect(response.history).toBeUndefined();
 });
 
 test("never forwards raw tool content to a client", async () => {

@@ -92,7 +92,7 @@ export class WsClient {
     return this.attention;
   }
 
-  /** Highest durable `seq` received; the resume cursor. */
+  /** The acknowledged attach cut or latest durable `seq` received after it. */
   public get seq(): number {
     return this.cursor;
   }
@@ -129,7 +129,14 @@ export class WsClient {
     return response;
   }
 
-  public send(command: CommandDraft): Promise<ResponseEvent> {
+  /** Reserve an id when the caller needs to correlate events before the response. */
+  public commandId(): string {
+    return `web-${++this.nextId}`;
+  }
+
+  public send(
+    command: CommandDraft & { readonly id?: string }
+  ): Promise<ResponseEvent> {
     const socket = this.socket;
     if (socket?.readyState !== WebSocket.OPEN) {
       // A socket that died without an event is found out here.
@@ -138,7 +145,7 @@ export class WsClient {
       }
       return Promise.reject(new Error("not connected"));
     }
-    const id = `web-${++this.nextId}`;
+    const id = command.id ?? this.commandId();
     return new Promise<ResponseEvent>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       socket.send(JSON.stringify({ ...command, id }));
@@ -364,6 +371,9 @@ export class WsClient {
     if (event.type === "attached") {
       this.settled = true;
       this.target = { sessionId: event.sessionId, cwd: event.cwd };
+      if (event.start > this.cursor) {
+        this.cursor = event.start;
+      }
     } else if (!this.settled && isAttachScoped(event)) {
       return;
     }

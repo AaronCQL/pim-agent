@@ -8,6 +8,7 @@ import { Modal } from "../ui/Modal";
 import { createBottomPin } from "../ui/scroll";
 import { Spinner } from "../ui/Spinner";
 import { Body, SpanText } from "../view/Blocks";
+import { History } from "./History";
 import { buildRows, extendRows, type ToolRow } from "./rows";
 import { Transcript } from "./Transcript";
 
@@ -107,7 +108,15 @@ export function SubagentModal(props: { readonly store: SessionStore }) {
         <div class="mx-auto min-h-full w-full max-w-3xl flex-none space-y-[--line] p-3 leading-[--line]">
           <Show when={watched()}>
             {(child) => (
-              <Transcript events={child().durable} live={child().live} />
+              <>
+                <History
+                  attachment={child().historyAttachment}
+                  start={child().start}
+                  scroller={pin.scroller}
+                  loadOlder={() => props.store.loadOlder(child().callId)}
+                />
+                <Transcript events={child().durable} />
+              </>
             )}
           </Show>
         </div>
