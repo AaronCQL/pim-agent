@@ -116,6 +116,8 @@ export type SessionState = {
   /** Empty while subagents follow the main agent. */
   subagentModel: string;
   subagentThinking: string;
+  /** Empty while there is none. */
+  subagentBackup: string;
   cost: number;
   agent: SessionStatus;
   /** False while another process holds the turn lease. */
@@ -274,6 +276,7 @@ export class SessionStore {
       thinking: "",
       subagentModel: "",
       subagentThinking: "",
+      subagentBackup: "",
       cost: 0,
       agent: "idle",
       writable: true,
@@ -1130,10 +1133,11 @@ export class SessionStore {
     await this.set({ type: "set_thinking", value: level });
   }
 
-  /** `null` follows the main agent. */
+  /** `null` follows the main agent (`backup`: none). */
   public async setSubagent(choice: {
     readonly model?: string | null;
     readonly thinking?: string | null;
+    readonly backup?: string | null;
   }): Promise<void> {
     await this.set({ type: "set_subagent", ...choice });
   }
@@ -1375,6 +1379,7 @@ export class SessionStore {
           readonly type: "set_subagent";
           readonly model?: string | null;
           readonly thinking?: string | null;
+          readonly backup?: string | null;
         }
   ): Promise<void> {
     if (this.isHeld()) {
@@ -1671,6 +1676,7 @@ export class SessionStore {
           draft.thinking = event.thinking;
           draft.subagentModel = event.subagent?.model ?? "";
           draft.subagentThinking = event.subagent?.thinking ?? "";
+          draft.subagentBackup = event.subagent?.backup ?? "";
           draft.cost = event.cost;
           const settled = draft.agent !== "idle" && event.status === "idle";
           draft.agent = event.status;

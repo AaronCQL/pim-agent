@@ -108,7 +108,8 @@ export function Composer(props: {
   const ownSubagents = createMemo(
     () =>
       props.store.state.subagentModel !== "" ||
-      props.store.state.subagentThinking !== ""
+      props.store.state.subagentThinking !== "" ||
+      props.store.state.subagentBackup !== ""
   );
 
   createEffect(

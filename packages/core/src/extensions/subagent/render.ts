@@ -278,5 +278,14 @@ function bodyBlocks(
 function footPairs(
   details: SubagentDetails | undefined
 ): ReadonlyArray<readonly [string, string]> {
-  return details?.model === undefined ? [] : [["model", details.model]];
+  if (details === undefined) {
+    return [];
+  }
+  const { model, failover } = details;
+  return [
+    ...(model === undefined ? [] : [["model", model] as const]),
+    ...(failover === undefined
+      ? []
+      : [["failed over", `${failover.from}: ${failover.reason}`] as const]),
+  ];
 }

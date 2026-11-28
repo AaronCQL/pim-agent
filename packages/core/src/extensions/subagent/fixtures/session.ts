@@ -1,4 +1,10 @@
-import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type {
+  Api,
+  AssistantMessage,
+  Model,
+  Usage,
+} from "@earendil-works/pi-ai";
 
 import type { SubagentParent, SubagentSession } from "../subagent";
 
@@ -64,6 +70,10 @@ export class FakeSession implements SubagentSession {
   public abortCalls = 0;
   public disposeCalls = 0;
   public readonly steered: string[] = [];
+  public readonly prompts: string[] = [];
+  public readonly switched: { model: string; thinking?: string }[] = [];
+  /** Set to make `switchModel` throw. */
+  public switchError: Error | undefined;
   private listener: ((event: never) => void) | undefined;
 
   public constructor(
@@ -86,6 +96,7 @@ export class FakeSession implements SubagentSession {
 
   public async prompt(prompt: string): Promise<void> {
     this.promptCalls += 1;
+    this.prompts.push(prompt);
     await this.onPrompt(this, prompt);
   }
 
@@ -102,6 +113,19 @@ export class FakeSession implements SubagentSession {
 
   public async steer(message: string): Promise<void> {
     this.steered.push(message);
+  }
+
+  public async switchModel(
+    model: Model<Api>,
+    thinking: ThinkingLevel | undefined
+  ): Promise<void> {
+    if (this.switchError !== undefined) {
+      throw this.switchError;
+    }
+    this.switched.push({
+      model: model.id,
+      ...(thinking === undefined ? {} : { thinking }),
+    });
   }
 
   public async abort(): Promise<void> {

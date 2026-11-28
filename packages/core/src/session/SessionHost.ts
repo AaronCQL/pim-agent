@@ -158,6 +158,12 @@ function isOutput(event: AssistantMessageEvent): boolean {
   }
 }
 
+type Chosen = {
+  model?: Model<ModelApi>;
+  thinkingLevel?: ThinkingLevel;
+  subagent?: SubagentChoice;
+};
+
 /** One in-process pi agent session, its settings and a serialized turn queue. */
 export class SessionHost {
   public readonly label: string;
@@ -169,6 +175,8 @@ export class SessionHost {
   private cachedSystemInstruction: string | undefined;
   private cachedLog: EventLog | undefined;
   private subagent: SubagentChoice = {};
+  /** Chosen while the queue was busy and not yet applied; reads show them so a choice mid-turn is visible at once. */
+  private chosen: Chosen = {};
   private queue: Promise<unknown> = Promise.resolve();
   private seqLog: EventLog | undefined;
   /** File head after this host's last write. */
@@ -351,7 +359,11 @@ export class SessionHost {
 
   /** Undefined when only the directory's default applies. */
   public get chosenThinkingLevel(): ThinkingLevel | undefined {
-    return this.currentSettings.thinkingLevel ?? this.cached?.thinkingLevel;
+    return (
+      this.chosen.thinkingLevel ??
+      this.currentSettings.thinkingLevel ??
+      this.cached?.thinkingLevel
+    );
   }
 
   /** Runs `work` as a queued turn. `isolated` uses a throwaway agent and file, without the lease. */
@@ -448,51 +460,78 @@ export class SessionHost {
     });
   }
 
+  /** Reads show the choice before this returns; it is written once the turn in flight, if any, ends. */
   public setModel(pattern: string): Promise<SetModelResult> {
-    return this.withLease(async (): Promise<SetModelResult> => {
-      const result = this.resolveModel(pattern);
-      if (result.kind === "none" || result.kind === "ambiguous") {
-        return { ok: false, kind: result.kind, candidates: result.candidates };
-      }
-      const id = ModelId.of(result.model);
-      if (this.currentSettings.model === id) {
-        return { ok: true, id };
-      }
-      await this.patchSettings({ model: id });
-      if (this.cached) {
-        await this.cached.setModel(result.model);
-      }
-      return { ok: true, id };
-    });
-  }
-
-  public setThinkingLevel(level: ThinkingLevel): Promise<void> {
-    return this.withLease(async () => {
-      if (this.currentSettings.thinkingLevel === level) {
+    const result = this.resolveModel(pattern);
+    if (result.kind === "none" || result.kind === "ambiguous") {
+      return Promise.resolve({
+        ok: false,
+        kind: result.kind,
+        candidates: result.candidates,
+      });
+    }
+    const id = ModelId.of(result.model);
+    this.chosen.model = result.model;
+    return this.applyChosen("model", async (model) => {
+      if (this.currentSettings.model === ModelId.of(model)) {
         return;
       }
-      await this.patchSettings({ thinkingLevel: level });
-      this.cached?.setThinkingLevel(level);
+      await this.patchSettings({ model: ModelId.of(model) });
+      if (this.cached) {
+        await this.cached.setModel(model);
+      }
+    }).then(() => ({ ok: true, id }));
+  }
+
+  /** As `setModel`. */
+  public setThinkingLevel(level: ThinkingLevel): Promise<void> {
+    this.chosen.thinkingLevel = level;
+    return this.applyChosen("thinkingLevel", async (chosen) => {
+      if (this.currentSettings.thinkingLevel === chosen) {
+        return;
+      }
+      await this.patchSettings({ thinkingLevel: chosen });
+      this.cached?.setThinkingLevel(chosen);
     });
   }
 
   public get subagentChoice(): SubagentChoice {
-    return this.subagent;
+    return this.chosen.subagent ?? this.subagent;
   }
 
-  /** Applies to subagents spawned from now on. */
+  /** Applies to subagents spawned once it is written; reads show it at once, as `setModel`. */
   public setSubagentChoice(patch: SubagentChoicePatch): Promise<void> {
-    return this.withLease(async () => {
+    this.chosen.subagent = SubagentChoice.patched(this.subagentChoice, patch);
+    return this.applyChosen("subagent", async (next) => {
       const agent = await this.ensureCached();
-      const next = SubagentChoice.patched(this.subagent, patch);
-      if (
-        next.model === this.subagent.model &&
-        next.thinking === this.subagent.thinking
-      ) {
+      if (SubagentChoice.same(next, this.subagent)) {
         return;
       }
       SubagentChoice.append(agent.sessionManager, next);
       this.subagent = next;
+    });
+  }
+
+  /**
+   * Writes the latest choice of `key` under the lease, then forgets it unless a newer one came in
+   * meanwhile. Choices queued behind it find nothing left to write.
+   */
+  private applyChosen<K extends keyof Chosen>(
+    key: K,
+    write: (value: NonNullable<Chosen[K]>) => Promise<void>
+  ): Promise<void> {
+    return this.withLease(async () => {
+      const value = this.chosen[key];
+      if (value === undefined) {
+        return;
+      }
+      try {
+        await write(value);
+      } finally {
+        if (this.chosen[key] === value) {
+          delete this.chosen[key];
+        }
+      }
     });
   }
 
@@ -1018,7 +1057,9 @@ export class SessionHost {
   }
 
   private currentModel(): Model<ModelApi> | undefined {
-    return this.cached?.model ?? this.resolveDefaultModel();
+    return (
+      this.chosen.model ?? this.cached?.model ?? this.resolveDefaultModel()
+    );
   }
 
   private resolveDefaultModel(): Model<ModelApi> | undefined {

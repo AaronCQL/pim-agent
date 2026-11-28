@@ -180,6 +180,12 @@ beforeEach(async () => {
               contextWindow: 8192,
               compat: { supportsMidConvoSystemMessages: true },
             },
+            {
+              id: "echo-2",
+              maxTokens: 1024,
+              contextWindow: 8192,
+              compat: { supportsMidConvoSystemMessages: true },
+            },
           ],
         },
       },
@@ -502,6 +508,28 @@ test("clear and setModel hold the lease across their writes", async () => {
 
   expect(held).toEqual([true, true, true, true]);
   expect(await leaseExists()).toBe(false);
+});
+
+test("a choice made mid-turn reads back at once and is written when the turn ends", async () => {
+  const host = await buildHost();
+  const release = holdTurn();
+  const turn = host.run((agent) => agent.prompt("say hello"));
+  await requestSeen;
+
+  const model = host.setModel("test/echo-2");
+  const thinking = host.setThinkingLevel("high");
+  const subagent = host.setSubagentChoice({ backup: MODEL_ID });
+  expect(host.currentModelId).toBe("test/echo-2");
+  expect(host.currentThinkingLevel).toBe("high");
+  expect(host.subagentChoice).toEqual({ backup: MODEL_ID });
+  expect(host.agentSession?.model?.id).toBe("echo");
+
+  release();
+  await Promise.all([turn, model, thinking, subagent]);
+  expect(host.agentSession?.model?.id).toBe("echo-2");
+  expect(host.settings.thinkingLevel).toBe("high");
+  expect(host.subagentChoice).toEqual({ backup: MODEL_ID });
+  expect(host.settings.model).toBe("test/echo-2");
 });
 
 test("an isolated run takes no lease", async () => {

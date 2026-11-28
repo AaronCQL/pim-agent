@@ -298,6 +298,8 @@ export type EphemeralEvent =
       readonly subagent?: {
         readonly model?: string;
         readonly thinking?: string;
+        /** Absent = none. */
+        readonly backup?: string;
       };
       readonly cost: number;
       readonly status: SessionStatus;

@@ -272,6 +272,105 @@ describe("runSubagent", () => {
     );
   });
 
+  describe("backup", () => {
+    const backup = {
+      id: "opus",
+      provider: "anthropic",
+      contextWindow: 1_000_000,
+    } as never;
+    const failed = assistant(["half done"], {
+      model: "codex",
+      stopReason: "error",
+      errorMessage: "flagged",
+    });
+
+    /** Each prompt ends with the next message. */
+    function scripted(...ends: ReturnType<typeof assistant>[]): FakeSession {
+      return new FakeSession(async (session) => {
+        const end = ends.shift();
+        if (end !== undefined) {
+          session.emit({ type: "message_end", message: end });
+        }
+      });
+    }
+
+    test("an error continues on the backup in the same session, and says so", async () => {
+      const fake = scripted(failed, assistant(["all done"], { model: "opus" }));
+
+      const result = await runSubagent("task", parent, {
+        thinkingLevel: "high",
+        backup,
+        createSession: async () => fake,
+      });
+
+      expect(fake.switched).toEqual([{ model: "opus", thinking: "high" }]);
+      expect(fake.prompts).toHaveLength(2);
+      expect(fake.prompts[1]).toBe("Continue the task.");
+      expect(result.content).toEqual([
+        {
+          type: "text",
+          text: "all done\n\n[subagent: codex failed (flagged); backup opus continued the run.]",
+        },
+      ]);
+      expect(result.details).toMatchObject({
+        model: "opus",
+        contextWindow: 1_000_000,
+        failover: { from: "codex", reason: "flagged" },
+        fullOutput: "half done\n\nall done",
+      });
+    });
+
+    test("a backup that fails too reports both errors", async () => {
+      const fake = scripted(
+        failed,
+        assistant([], {
+          model: "opus",
+          stopReason: "error",
+          errorMessage: "also broke",
+        })
+      );
+
+      await expect(
+        runSubagent("task", parent, { backup, createSession: async () => fake })
+      ).rejects.toThrow(
+        "Subagent failed: error. Error: also broke.\n[subagent: codex failed (flagged); backup opus continued the run.]\n"
+      );
+      expect(fake.prompts).toHaveLength(2);
+    });
+
+    test("a backup that cannot take over leaves the first error", async () => {
+      const fake = scripted(failed);
+      fake.switchError = new Error("No API key for anthropic/opus");
+
+      await expect(
+        runSubagent("task", parent, { backup, createSession: async () => fake })
+      ).rejects.toThrow(
+        "Subagent failed: error. Error: flagged.\n[subagent: backup opus could not take over: No API key for anthropic/opus]\n"
+      );
+      expect(fake.prompts).toHaveLength(1);
+    });
+
+    test("only an error fails over, never a stop or a finished run", async () => {
+      const stopped = scripted(
+        assistant([], { model: "codex", stopReason: "aborted" })
+      );
+      const finished = scripted(assistant(["fine"], { model: "codex" }));
+
+      await expect(
+        runSubagent("task", parent, {
+          backup,
+          createSession: async () => stopped,
+        })
+      ).rejects.toThrow("Subagent failed: aborted");
+      await runSubagent("task", parent, {
+        backup,
+        createSession: async () => finished,
+      });
+
+      expect([...stopped.switched, ...finished.switched]).toEqual([]);
+    });
+  });
+
   test("rejects pre-aborted signals before prompt", async () => {
     const controller = new AbortController();
     controller.abort();

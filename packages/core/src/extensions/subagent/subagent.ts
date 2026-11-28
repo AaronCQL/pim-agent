@@ -40,6 +40,12 @@ export type SubagentUsage = {
   readonly contextTokens: number | undefined;
 };
 
+/** The run's first model ended in an error and the backup carried on from there. */
+export type SubagentFailover = {
+  readonly from: string;
+  readonly reason: string;
+};
+
 export type SubagentSnapshot = {
   readonly sessionId: string | undefined;
   readonly usage: SubagentUsage;
@@ -47,6 +53,7 @@ export type SubagentSnapshot = {
   readonly errorMessage: string | undefined;
   readonly model: string | undefined;
   readonly contextWindow: number | undefined;
+  readonly failover?: SubagentFailover;
 };
 
 /** `returnedOutput` is the capped last message; `fullOutput` is every message. */
@@ -69,6 +76,11 @@ export type SubagentSession = {
   ) => () => void;
   readonly prompt: (prompt: string) => Promise<void>;
   readonly steer: (message: string) => Promise<unknown>;
+  /** Later turns run on `model`; the transcript so far stays. */
+  readonly switchModel: (
+    model: Model<Api>,
+    thinkingLevel: ThinkingLevel | undefined
+  ) => Promise<void>;
   readonly abort: () => Promise<void>;
   readonly dispose: () => void;
 };
@@ -99,6 +111,8 @@ export type SubagentRun = SubagentSessionSpec & {
   /** Fires at each boundary that can change usage or the child's log, never per streamed token; builds nothing. */
   readonly onChange?: () => void;
   readonly createSession?: CreateSubagentSession;
+  /** A run that ends in an error continues once on this model, transcript and all. */
+  readonly backup?: Model<Api>;
 };
 
 /** A child started without awaiting it. `result` rejects like `runSubagent`. */
@@ -178,6 +192,12 @@ export function childSession(session: AgentSession): SubagentSession {
         content: [{ type: "text", text: message }],
         timestamp: Date.now(),
       });
+    },
+    switchModel: async (model, thinkingLevel) => {
+      await session.setModel(model);
+      if (thinkingLevel !== undefined) {
+        session.setThinkingLevel(thinkingLevel);
+      }
     },
     abort: () => session.abort(),
     dispose: () => session.dispose(),
@@ -260,6 +280,7 @@ async function drive(
   const createSession = run.createSession ?? createSdkSubagentSession;
   let session: SubagentSession | undefined;
   let thrown: unknown;
+  let backupRefused: string | undefined;
   let abortRequested = false;
   let abortPromise: Promise<void> | undefined;
 
@@ -291,6 +312,9 @@ async function drive(
       throw new Error("subagent aborted before start");
     }
     await session.prompt(prompt);
+    if (!abortRequested) {
+      backupRefused = await failOver(session, run, capture, signal);
+    }
     if (abortRequested && capture.snapshot().stopReason !== "aborted") {
       capture.markAborted();
     }
@@ -316,17 +340,62 @@ async function drive(
     throw makeFailureError(
       snapshot.stopReason,
       snapshot.errorMessage,
-      capture.narration()
+      capture.narration(),
+      [failoverNote(snapshot), backupRefused]
     );
   }
 
   const details = capture.details();
-  const text =
-    details.returnedOutput || "[subagent tool: completed with no text output.]";
+  const text = [
+    details.returnedOutput || "[subagent tool: completed with no text output.]",
+    failoverNote(details),
+  ]
+    .filter((part) => part !== undefined)
+    .join("\n\n");
   return {
     content: [{ type: "text", text }],
     details,
   };
+}
+
+/**
+ * A run that ended in an error continues on `backup` in the same session: the work it already did
+ * is real, so starting over would redo or trip over it. pi-ai never replays an errored message, nor
+ * another model's thinking, so the backup sees the prompt, text and tool calls up to the failure.
+ * Returns why the backup could not take over.
+ */
+async function failOver(
+  session: SubagentSession,
+  run: SubagentRun,
+  capture: SubagentEventCapture,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  const { backup } = run;
+  const { stopReason, errorMessage, model } = capture.snapshot();
+  if (backup === undefined || stopReason !== "error" || model === backup.id) {
+    return undefined;
+  }
+  try {
+    await session.switchModel(backup, run.thinkingLevel);
+  } catch (err) {
+    return `[subagent: backup ${backup.id} could not take over: ${Errors.describe(err)}]`;
+  }
+  // A stop that lands while switching would otherwise not reach the run started below.
+  if (signal.aborted) {
+    return undefined;
+  }
+  const from = model ?? "the first model";
+  capture.failOver({ from, reason: errorMessage ?? "error" }, backup);
+  // pi starts a turn only from a user message. Who failed and why is for the parent, not the backup.
+  await session.prompt("Continue the task.");
+  return undefined;
+}
+
+function failoverNote(snapshot: SubagentSnapshot): string | undefined {
+  const failover = snapshot.failover;
+  return failover === undefined
+    ? undefined
+    : `[subagent: ${failover.from} failed (${failover.reason}); backup ${snapshot.model ?? "model"} continued the run.]`;
 }
 
 export class SubagentEventCapture {
@@ -337,6 +406,8 @@ export class SubagentEventCapture {
   private stopReason: string | undefined;
   private errorMessage: string | undefined;
   private model: string | undefined;
+  private contextWindow: number | undefined;
+  private failover: SubagentFailover | undefined;
   private sessionId: string | undefined;
   private readonly traces: {
     readonly id: string;
@@ -354,6 +425,7 @@ export class SubagentEventCapture {
     } = {}
   ) {
     this.model = options.model;
+    this.contextWindow = options.contextWindow;
   }
 
   public handle(event: AgentSessionEvent): void {
@@ -398,6 +470,13 @@ export class SubagentEventCapture {
     this.sessionId = sessionId;
   }
 
+  public failOver(failover: SubagentFailover, backup: Model<Api>): void {
+    this.failover = failover;
+    this.model = backup.id;
+    this.contextWindow = backup.contextWindow;
+    this.changed();
+  }
+
   public markAborted(): void {
     this.stopReason = "aborted";
     this.changed();
@@ -414,7 +493,8 @@ export class SubagentEventCapture {
       stopReason: this.stopReason,
       errorMessage: this.errorMessage,
       model: this.model,
-      contextWindow: this.options.contextWindow,
+      contextWindow: this.contextWindow,
+      ...(this.failover === undefined ? {} : { failover: this.failover }),
     };
   }
 
@@ -535,11 +615,15 @@ export function applyOutputCap(
 function makeFailureError(
   reason: string,
   errorMessage: string | undefined,
-  partialOutput: string
+  partialOutput: string,
+  notes: readonly (string | undefined)[] = []
 ): Error {
   const capped = applyOutputCap(partialOutput);
   return new Error(
     `Subagent failed: ${reason}. Error: ${errorMessage ?? "none"}.\n` +
+      notes
+        .flatMap((note) => (note === undefined ? [] : [`${note}\n`]))
+        .join("") +
       `Partial output before failure:\n${capped.text}`
   );
 }

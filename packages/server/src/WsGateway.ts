@@ -285,6 +285,19 @@ export class WsGateway {
     }
   }
 
+  /** The host shows a choice before writing it, which waits out a running turn: push both. */
+  private async choose<T>(
+    stream: SessionStream,
+    written: Promise<T>
+  ): Promise<T> {
+    stream.push(stream.sessionState());
+    try {
+      return await written;
+    } finally {
+      stream.push(stream.sessionState());
+    }
+  }
+
   private async dispatch(
     connection: ClientConnection,
     command: Command
@@ -498,8 +511,10 @@ export class WsGateway {
       }
       case "set_model": {
         const stream = this.requireStream(connection);
-        const result = await stream.host.setModel(command.value);
-        stream.push(stream.sessionState());
+        const result = await this.choose(
+          stream,
+          stream.host.setModel(command.value)
+        );
         return result.ok
           ? {}
           : {
@@ -508,24 +523,31 @@ export class WsGateway {
       }
       case "set_thinking": {
         const stream = this.requireStream(connection);
-        await stream.host.setThinkingLevel(command.value as ThinkingLevel);
-        stream.push(stream.sessionState());
+        await this.choose(
+          stream,
+          stream.host.setThinkingLevel(command.value as ThinkingLevel)
+        );
         return {};
       }
       case "set_subagent": {
         const stream = this.requireStream(connection);
-        const { model, thinking } = command;
-        if (
-          typeof model === "string" &&
-          !this.registry.models().some((choice) => choice.id === model)
-        ) {
-          return { error: `unknown model "${model}"` };
+        const { model, thinking, backup } = command;
+        const unknown = [model, backup].find(
+          (id) =>
+            typeof id === "string" &&
+            !this.registry.models().some((choice) => choice.id === id)
+        );
+        if (unknown !== undefined) {
+          return { error: `unknown model "${unknown}"` };
         }
-        await stream.host.setSubagentChoice({
-          model,
-          thinking: thinking as ThinkingLevel | null | undefined,
-        });
-        stream.push(stream.sessionState());
+        await this.choose(
+          stream,
+          stream.host.setSubagentChoice({
+            model,
+            thinking: thinking as ThinkingLevel | null | undefined,
+            backup,
+          })
+        );
         return {};
       }
       case "pick_files":

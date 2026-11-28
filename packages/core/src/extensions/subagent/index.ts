@@ -237,6 +237,7 @@ export default function (options: SubagentOptions = {}): ExtensionFactory {
         callId,
         activeToolNames: pi.getActiveTools(),
         thinkingLevel: child.thinkingLevel,
+        ...(child.backup === undefined ? {} : { backup: child.backup }),
         ...(options.createSession === undefined
           ? {}
           : { createSession: options.createSession }),

@@ -832,6 +832,15 @@ test("one pill opens the main agent's and the subagents' model and effort", asyn
 
   await choose("Subagent effort", "Inherit");
   expect(seen.at(-1)).toMatchObject({ type: "set_subagent", thinking: null });
+
+  expect(titled("Subagent backup").textContent).toBe("No backup");
+  await choose("Subagent backup", "Haiku");
+  expect(seen.at(-1)).toMatchObject({ type: "set_subagent", backup: "haiku" });
+  store.ingest(sessionState({ subagent: { backup: "haiku" } }));
+  flush();
+  expect(titled("Subagent backup").textContent).toBe("Haiku");
+  await choose("Subagent backup", "No backup");
+  expect(seen.at(-1)).toMatchObject({ type: "set_subagent", backup: null });
 });
 
 test("a foreign lease wears the reason and keeps the words typed", async () => {

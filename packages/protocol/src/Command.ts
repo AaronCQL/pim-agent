@@ -58,13 +58,15 @@ export type Command =
       readonly sessionId: string;
       readonly value: string;
     }
-  /** What this session's subagents run on, from the next spawn. `null` follows the main agent; an absent field is left alone. */
+  /** What this session's subagents run on, from the next spawn. `null` follows the main agent (`backup`: none); an absent field is left alone. */
   | {
       readonly id: string;
       readonly type: "set_subagent";
       readonly sessionId: string;
       readonly model?: string | null;
       readonly thinking?: string | null;
+      /** The model a run that ends in an error continues on. */
+      readonly backup?: string | null;
     }
   /** Works before any `attach`. */
   | {

@@ -6,6 +6,7 @@ import { Modal } from "../ui/Modal";
 import { Section } from "../ui/Section";
 
 const FOLLOW = { value: "", label: "Inherit" } satisfies MenuOption;
+const NO_BACKUP = { value: "", label: "No backup" } satisfies MenuOption;
 
 /** The main agent's model and effort, and the ones its subagents run on. */
 export function ModelModal(props: {
@@ -41,6 +42,7 @@ export function ModelModal(props: {
     ).map((level) => ({ value: level, label: level }));
   const levels = createMemo(() => levelsOf(state().model));
   const subagentModels = createMemo(() => [FOLLOW, ...models()]);
+  const backups = createMemo(() => [NO_BACKUP, ...models()]);
   const subagentLevels = createMemo(() => [
     FOLLOW,
     ...levelsOf(state().subagentModel || state().model),
@@ -112,11 +114,24 @@ export function ModelModal(props: {
                 }}
               />
             </div>
+            <div class="flex items-center gap-2">
+              <span class="text-sm text-neutral-500">
+                On error, continue on
+              </span>
+              <Menu
+                title="Subagent backup"
+                icon="i-griddy-icons:shield"
+                shape="chip"
+                place="below"
+                search="Search models"
+                value={state().subagentBackup}
+                options={backups()}
+                onSelect={(id) => {
+                  void props.store.setSubagent({ backup: id || null });
+                }}
+              />
+            </div>
           </Section>
-
-          <p class="text-sm text-neutral-500">
-            Settings apply to this session only.
-          </p>
         </div>
       </Show>
     </Modal>
