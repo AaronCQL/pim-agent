@@ -25,6 +25,28 @@ export function getTotalCost(ctx: ExtensionContext): number {
   return cost;
 }
 
+const BURN_WINDOW_MS = 15 * 60 * 1000;
+
+// Cost accrued in the trailing 15 minutes, normalized to $/hour. Session
+// spans idle time (lunch, reading, other work), so lifetime average is
+// meaningless for deciding whether to compact or switch to a cheaper model
+// — what matters is how fast money is burning right now.
+export function getBurnRate(
+  ctx: ExtensionContext,
+  now: number = Date.now()
+): number {
+  let cost = 0;
+  for (const e of ctx.sessionManager.getEntries()) {
+    if (e.type === "message" && e.message.role === "assistant") {
+      const message = e.message as AssistantMessage;
+      if (now - message.timestamp <= BURN_WINDOW_MS) {
+        cost += message.usage.cost.total;
+      }
+    }
+  }
+  return (cost * (60 * 60 * 1000)) / BURN_WINDOW_MS;
+}
+
 async function installAmpChrome(
   pi: ExtensionAPI,
   ctx: ExtensionContext
@@ -40,10 +62,19 @@ async function installAmpChrome(
   // Cost/context walk every session entry — O(entries) per call. The editor
   // renders on every keystroke, so serve both from a cache invalidated on
   // session-mutating events instead of recomputing per render.
-  let statsCache: { cost: number; contextText: string } | null = null;
-  const getStats = (): { cost: number; contextText: string } => {
+  let statsCache: {
+    cost: number;
+    burnRate: number;
+    contextText: string;
+  } | null = null;
+  const getStats = (): {
+    cost: number;
+    burnRate: number;
+    contextText: string;
+  } => {
     statsCache ??= {
       cost: getTotalCost(ctx),
+      burnRate: getBurnRate(ctx),
       contextText: formatContext(ctx),
     };
     return statsCache;

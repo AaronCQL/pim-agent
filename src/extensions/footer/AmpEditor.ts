@@ -22,6 +22,7 @@ const GIT_BRANCH_ICON = "\ue725";
 
 export type FooterStats = {
   readonly cost: number;
+  readonly burnRate: number;
   readonly contextText: string;
 };
 
@@ -220,8 +221,14 @@ export class AmpEditor extends CustomEditor {
     const path = Paths.abbreviateHome(ctx.sessionManager.getCwd());
     const git = formatGit(this.options.getGitState(), theme);
 
+    const burn =
+      stats.burnRate >= 0.05
+        ? theme.fg("dim", ` $${stats.burnRate.toFixed(2)}/h `)
+        : "";
     const cost =
-      stats.cost > 0 ? theme.fg("muted", ` $${stats.cost.toFixed(2)} `) : "";
+      stats.cost > 0
+        ? theme.fg("muted", ` $${stats.cost.toFixed(2)} `) + burn
+        : "";
     const activity = ActivityLine.getText();
     // Keep the caption short; explicit ellipsis marks truncation (the
     // border itself would otherwise cut silently).
