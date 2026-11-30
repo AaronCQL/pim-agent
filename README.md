@@ -74,7 +74,9 @@ HD Agent ships a collection of extensions which are all enabled by default. To d
 
 Some HD Agent extensions can be toggled directly within the TUI as well: `/tps` for inference speed reporting.
 
-`/verify-agent-changes` (short alias: `/factcheck`) spawns an independent verifier subagent that cross-checks the agent's claims about completed work against the actual session evidence — tool execution outcomes, files written, git state — and reports each claim as verified, unverifiable, or contradicted. Pass `--all` to audit the whole session including pre-compaction work. After enough file edits accumulate, the TUI nudges you once to run it. To have verification run automatically at the end of a large change batch instead of just nudging, run `/verify-agent-changes on` (session-only) or set `"autoVerify": true` in `.pi/verify.json` to make it the default.
+`/verify-agent-changes` (short alias: `/factcheck`) spawns an independent verifier subagent that cross-checks the agent's claims about completed work against the actual session evidence — tool execution outcomes, files written, git state — and reports each claim as verified, unverifiable, or contradicted. Pass `--all` to audit the whole session including pre-compaction work. After enough file edits accumulate, the TUI nudges you once to run it.
+
+Separately, loop detection spots tool calls that repeat verbatim with identical failing results (the failure mode that burns budget in stuck tasks — Microsoft Research profiles it at 32% of spend in failed runs) and annotates the repetition evidence into the result the agent receives, plus a single user warning per loop. It never blocks — a wrong block costs correctness, an undetected loop costs only tokens. `/loopwatch off` disables it for a session. To have verification run automatically at the end of a large change batch instead of just nudging, run `/verify-agent-changes on` (session-only) or set `"autoVerify": true` in `.pi/verify.json` to make it the default.
 
 ### API Keys (Optional)
 
