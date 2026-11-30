@@ -39,7 +39,7 @@
     "image": "https://raw.githubusercontent.com/tuong-nguyen-vn/hd-agent/refs/heads/main/assets/demo.webp"
   },
   "scripts": {
-    "dev": "bun link && hd-agent",
+    "dev": "bun link && hd-agent --approve",
     "typecheck": "tsgo --noEmit",
     "test": "bun test src --only-failures",
     "lint": "oxlint . --fix",

@@ -167,11 +167,14 @@ if (dashDashIdx >= 0) {
   cliArgs.length = dashDashIdx;
 }
 
-// When launched inside an hd-agent repo (cwd has src/extensions), pi would load
-// the repo's own extensions via .pi/settings.json on top of the globally
-// installed HD Agent, causing "Tool X conflicts with Y" for every extension.
-// Skip project-local resources unless the user explicitly opts in with
-// --approve/-a. An explicit --no-approve/-na is still honoured as-is.
+// When launched inside an hd-agent repo (cwd has src/extensions), running
+// with project resources enabled loads the live checkout's extensions, which
+// is exactly what development wants but not what a user quickly answering a
+// question inside this repo expects. The repo's .pi/settings.json already
+// deduplicates the user-level hd-agent package, so --approve is safe; we
+// just don't enable it implicitly. Skip project-local resources unless the
+// user explicitly opts in with --approve/-a (which `bun dev` passes).
+// An explicit --no-approve/-na is still honoured as-is.
 const hasExplicitTrustFlag = cliArgs.some(
   (a) => a === "--approve" || a === "-a" || a === "--no-approve" || a === "-na"
 );

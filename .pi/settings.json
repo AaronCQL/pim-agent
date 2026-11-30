@@ -1,5 +1,14 @@
 {
-  "packages": [".."],
+  "packages": [
+    "..",
+    {
+      "source": "git:github.com/tuong-nguyen-vn/hd-agent",
+      "extensions": [],
+      "skills": [],
+      "prompts": [],
+      "themes": []
+    }
+  ],
   "quietStartup": true,
   "hideThinkingBlock": true,
   "markdown": {

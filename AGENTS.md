@@ -6,6 +6,8 @@ HD Agent is an opinionated yet minimal, Bun-native extension pack for [Pi](https
 
 Dev setup: `bun link` puts `hd-agent` on PATH; `.pi/settings.json` registers HD Agent as a project-local pi package, so pi auto-loads it inside this repo. All three launcher bins (`hd-agent`, `amp-pi`, `pi`) point at the same Bun launcher. Launching plain `pi` (Node) instead of `hd-agent`/`amp-pi` trips HD Agent's Bun runtime guard.
 
+**Dev loop inside this repo.** Extensions normally load from the user-level hd-agent package (a pi git cache of upstream), so unmerged changes are invisible in regular sessions. The repo's `.pi/settings.json` neutralizes that duplicate: its project entry for `git:github.com/tuong-nguyen-vn/hd-agent` carries empty resource filters, and project scope wins package dedupe over the user-scope entry for the same package identity, so the cached copy contributes nothing inside this repo. With `--approve` (which `bun dev` passes) project resources load, so the live checkout becomes the *only* hd-agent copy in the session: edit → `/reload` (or restart) → test. One cost: pi installs its own clone of the upstream repo into `.pi/git/` (gitignored) because the project-scope entry triggers a project-scope install even though all of its resources are filtered out — about 60 MB, wasted but harmless.
+
 ## Commands
 
 - `bun run check`: typecheck + test + lint + format. **Run after every change.**
