@@ -74,6 +74,8 @@ HD Agent ships a collection of extensions which are all enabled by default. To d
 
 Some HD Agent extensions can be toggled directly within the TUI as well: `/tps` for inference speed reporting.
 
+`/verify-agent-changes` (short alias: `/factcheck`) spawns an independent verifier subagent that cross-checks the agent's claims about completed work against the actual session evidence — tool execution outcomes, files written, git state — and reports each claim as verified, unverifiable, or contradicted. Pass `--all` to audit the whole session including pre-compaction work. After enough file edits accumulate, the TUI nudges you once to run it. To have verification run automatically at the end of a large change batch instead of just nudging, run `/verify-agent-changes on` (session-only) or set `"autoVerify": true` in `.pi/verify.json` to make it the default.
+
 ### API Keys (Optional)
 
 HD Agent's web tools use [Exa](https://exa.ai) for searching the web and [Jina](https://jina.ai/reader/) for fetching websites as Markdown. These tools still work without API keys, but are subject to the following rate limits (as of May 2026):

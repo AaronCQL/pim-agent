@@ -1,0 +1,193 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import { runSubagent } from "../subagent/subagent";
+import { extractEvidence, renderEvidence } from "./evidence";
+
+// Files changed since the last nudge/verify that trigger the gentle reminder.
+export const NUDGE_THRESHOLD = 5;
+
+export type VerifyConfig = {
+  readonly autoVerify: boolean;
+};
+
+// Auto-verify is opt-in: it spends tokens without being asked, so it ships
+// off until the user flips `"autoVerify": true` in .pi/verify.json.
+export async function loadConfig(cwd: string): Promise<VerifyConfig> {
+  try {
+    const raw = await readFile(join(cwd, ".pi", "verify.json"), "utf-8");
+    const parsed = JSON.parse(raw) as { autoVerify?: unknown };
+    return { autoVerify: parsed.autoVerify === true };
+  } catch {
+    return { autoVerify: false };
+  }
+}
+
+const VERIFIER_PROMPT_HEADER = `You are an independent verifier. A coding agent claims it completed work in this project. Your job: cross-check its claims against the mechanical evidence below and against the actual repository state — never trust the agent's own description.
+
+Rules:
+- Every verdict MUST cite concrete evidence: file:line you read yourself, or a tool execution outcome from the log.
+- ✅ Verified — evidence confirms the claim.
+- ⚠️ Unverifiable — the evidence does not exist or is insufficient to conclude. Do not guess. Most small hallucinations hide in this zone; flag them here so a human looks.
+- ❌ Contradicted — evidence directly contradicts the claim (e.g. agent says "tests pass" but no test run exists in the log, or the file it claims to have created does not exist).
+- Check beyond the stated claims: skim the agent's final report for any invented APIs, config keys, file paths, or behavior descriptions that have no source in the repository. Verify the ones that matter by reading the files yourself.
+- Be concise. Output one section per verdict class, one line per claim with its evidence citation.
+
+MECHANICAL EVIDENCE (extracted from the session transcript, zero interpretation):
+`;
+
+export default function verify(pi: ExtensionAPI): void {
+  let dirtyFiles = 0;
+  let nudgedForBatch = false;
+  let verifying = false;
+  let autoVerify = false;
+
+  pi.on("session_start", async (_event, ctx) => {
+    autoVerify = (await loadConfig(ctx.cwd)).autoVerify;
+  });
+
+  async function runVerification(
+    ctx: ExtensionContext,
+    includePreCompaction: boolean
+  ): Promise<void> {
+    if (verifying) {
+      return;
+    }
+    verifying = true;
+
+    // Acknowledge the batch regardless of outcome — re-verifying is the
+    // user's call once they've read the report.
+    dirtyFiles = 0;
+    nudgedForBatch = false;
+
+    try {
+      const entries = ctx.sessionManager.getEntries() as never[];
+      const evidence = extractEvidence(entries, includePreCompaction);
+      const evidenceText = renderEvidence(evidence);
+
+      if (!evidence.finalAssistantText && evidence.toolRuns.length === 0) {
+        const message =
+          "Nothing to verify — no work has happened in this scope yet.";
+        if (ctx.hasUI) {
+          ctx.ui.notify(message, "warning");
+        } else {
+          console.log(message);
+        }
+        return;
+      }
+
+      if (ctx.hasUI) {
+        ctx.ui.notify(
+          "Verifying claims against evidence — this spawns an independent subagent…",
+          "info"
+        );
+      }
+
+      const prompt = `${VERIFIER_PROMPT_HEADER}\n${evidenceText}\n\nThe working directory is ${ctx.cwd}. Read files as needed to confirm or refute. End with a one-line overall verdict.`;
+
+      try {
+        const result = await runSubagent(
+          prompt,
+          ctx,
+          undefined,
+          undefined,
+          undefined,
+          ["read", "grep", "glob", "bash"],
+          "Verify"
+        );
+        const report = result.content
+          .filter((part) => part.type === "text")
+          .map((part) => (part as { text: string }).text)
+          .join("\n")
+          .trim();
+
+        if (ctx.hasUI) {
+          // Widget, not notify: a verification report is meant to be read
+          // carefully, and it can run long.
+          const lines = report.split("\n");
+          ctx.ui.setWidget("verify-report", lines.slice(0, 40));
+        } else {
+          console.log(report);
+        }
+      } catch (error) {
+        const message = `Verification failed to run: ${error instanceof Error ? error.message : String(error)}`;
+        if (ctx.hasUI) {
+          ctx.ui.notify(message, "error");
+        } else {
+          console.error(message);
+        }
+      }
+    } finally {
+      verifying = false;
+    }
+  }
+
+  // Count successful mutations, not calls: a failed edit leaves nothing to
+  // verify. write and edit are the primary sources of hallucinated-claims
+  // material; bash mutations are unbounded and can't be attributed, so they
+  // don't count toward the threshold.
+  pi.on("tool_result", (event) => {
+    if (
+      !event.isError &&
+      (event.toolName === "write" || event.toolName === "edit")
+    ) {
+      dirtyFiles += 1;
+    }
+  });
+
+  pi.on("agent_end", (_event, ctx) => {
+    if (
+      !ctx.hasUI ||
+      nudgedForBatch ||
+      verifying ||
+      dirtyFiles < NUDGE_THRESHOLD
+    ) {
+      return;
+    }
+    nudgedForBatch = true;
+    if (autoVerify) {
+      // Fire-and-forget: verification shouldn't block the UI, and a failure
+      // is reported inside runVerification itself.
+      void runVerification(ctx, false).catch(() => {});
+      return;
+    }
+    ctx.ui.notify(
+      `${dirtyFiles} files changed — run /verify-agent-changes to check the recent work for mistakes.`,
+      "warning"
+    );
+  });
+
+  pi.on("session_shutdown", () => {
+    dirtyFiles = 0;
+    nudgedForBatch = false;
+  });
+
+  // `verify-agent-changes` is the self-explanatory canonical name; `factcheck`
+  // is the short alias. `/verify` itself is unavailable — pi's skill system
+  // claims it via fuzzy matching (hd-iso-verify) before extension commands
+  // resolve.
+  const commandOptions = {
+    description:
+      "Independently verify the agent's claims about completed work: /verify-agent-changes [on|off|--all]",
+    handler: async (args: string, ctx: ExtensionContext) => {
+      const first = args.trim().split(/\s+/)[0] ?? "";
+      if (first === "on" || first === "off") {
+        autoVerify = first === "on";
+        const message = `auto-verify: ${first}${autoVerify ? " — verification runs automatically after large change batches" : " — you'll get a nudge instead"} (this session; set autoVerify in .pi/verify.json to persist)`;
+        if (ctx.hasUI) {
+          ctx.ui.notify(message, "info");
+        } else {
+          console.log(message);
+        }
+        return;
+      }
+      await runVerification(ctx, args.trim().includes("--all"));
+    },
+  };
+
+  pi.registerCommand("verify-agent-changes", commandOptions);
+  pi.registerCommand("factcheck", commandOptions);
+}
