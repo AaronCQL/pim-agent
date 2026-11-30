@@ -11,3 +11,4 @@ benchmarks/*/dashboard.py
 assets/*.mp4
 assets/*.gif
 .pi/git/
+.pi/verify.json
