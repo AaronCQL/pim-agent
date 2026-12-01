@@ -4,6 +4,7 @@ import {
   type ExtensionContext,
   type KeybindingsManager,
   type Theme,
+  type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import type {
   EditorTheme,
@@ -13,8 +14,10 @@ import type {
 } from "@earendil-works/pi-tui";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { ActivityLine } from "../../shared/ActivityLine";
+import { AgentState } from "../../shared/AgentState";
 import { JournalLine } from "../../shared/JournalLine";
 import { Paths } from "../../shared/Paths";
+import { PimSettings } from "../../shared/PimSettings";
 import { PromptHistory } from "../../shared/PromptHistory";
 import type { GitState } from "./git";
 
@@ -111,6 +114,73 @@ export function formatContext(ctx: ExtensionContext): string {
   return `${Math.round(usage.percent)}% of ${formatTokens(contextWindow)}`;
 }
 
+// A label inside a solid background block. Text sitting bare on the
+// border dashes reads as a torn line; a chip makes the container explicit —
+// the border visually stops at the chip's edge.
+function chip(theme: Theme, fgToken: ThemeColor, text: string): string {
+  return theme.bg("selectedBg", theme.fg(fgToken, ` ${text} `));
+}
+
+// Brackets frame transient states without a solid background — clearer than
+// bare text on the dashes, lighter than a chip. Chips are reserved for live
+// metrics (context, cost): a chip means "this number moves", brackets mean
+// "pay attention now", plain text is static reference.
+function bracket(theme: Theme, fgToken: ThemeColor, text: string): string {
+  return (
+    theme.fg("dim", "[") +
+    theme.fg(fgToken, ` ${text} `) +
+    theme.fg("dim", "] ")
+  );
+}
+
+// Context pressure gets louder as compaction approaches: quiet gray when
+// there is room, amber once the window is mostly full, red when the next
+// big turn is likely to trigger compaction mid-thought.
+export function contextToken(ctx: ExtensionContext): ThemeColor {
+  const percent = ctx.getContextUsage()?.percent;
+  if (percent === null || percent === undefined) {
+    return "muted";
+  }
+  if (percent >= 80) {
+    return "error";
+  }
+  if (percent >= 60) {
+    return "warning";
+  }
+  return "muted";
+}
+
+// Basename for compact display, keeping the home tilde visible when the
+// path *is* the home directory.
+function basename(path: string): string {
+  const stripped = path.replace(/\/+$/, "");
+  const slash = stripped.lastIndexOf("/");
+  return slash >= 0 ? stripped.slice(slash + 1) || stripped : stripped;
+}
+
+// Icon plus status marks only — the branch name returns on click. Users
+// know which branch they're on; what they glance at is whether it's dirty
+// or diverged.
+function formatGitCompact(state: GitState, theme: Theme): string {
+  if (!state.branch) {
+    return "";
+  }
+  const icon = theme.fg("accent", GIT_BRANCH_ICON);
+  const status: string[] = [];
+  if (state.dirty) {
+    status.push("!");
+  }
+  if (state.ahead > 0) {
+    status.push(`↑${state.ahead}`);
+  }
+  if (state.behind > 0) {
+    status.push(`↓${state.behind}`);
+  }
+  const suffix =
+    status.length > 0 ? ` ${theme.fg("muted", `[${status.join("")}]`)}` : "";
+  return ` ${icon}${suffix}`;
+}
+
 function scrollMarker(
   theme: Theme,
   arrow: string,
@@ -149,6 +219,15 @@ export class AmpEditor extends CustomEditor {
   private activityEnd = -1;
   private journalStart = -1;
   private journalEnd = -1;
+  private modelStart = -1;
+  private modelEnd = -1;
+  private showProviderPrefix = true;
+  private expandPath = false;
+  private expandBranch = false;
+  private pathStart = -1;
+  private pathEnd = -1;
+  private gitStart = -1;
+  private gitEnd = -1;
 
   public constructor(
     tui: TUI,
@@ -163,12 +242,16 @@ export class AmpEditor extends CustomEditor {
     // it a way to repaint the border when the text changes.
     ActivityLine.setRenderTrigger(() => tui.requestRender());
     JournalLine.setRenderTrigger(() => tui.requestRender());
+    AgentState.setRenderTrigger(() => tui.requestRender());
     // Seed prompt history from disk so up/down arrow navigation works across
     // sessions. Uses the base addToHistory() (not the override below) so this
     // replay doesn't immediately re-persist the same entries back to disk.
     for (const entry of options.initialHistory) {
       super.addToHistory(entry);
     }
+    void PimSettings.getPowerlineShowProviderPrefix().then((show) => {
+      this.showProviderPrefix = show;
+    });
   }
 
   public override addToHistory(text: string): void {
@@ -189,18 +272,26 @@ export class AmpEditor extends CustomEditor {
   ): string {
     const { ctx, pi } = this.options;
     const theme = ctx.ui.theme;
+    const modelId = ctx.model?.id ?? "no model";
     const model =
-      ctx.model && ctx.model.provider
-        ? `${ctx.model.provider}/${ctx.model.id}`
-        : (ctx.model?.id ?? "no model");
+      this.showProviderPrefix && ctx.model?.provider
+        ? `${ctx.model.provider}/${modelId}`
+        : modelId;
     const level = pi.getThinkingLevel();
+    // Right side is static reference — plain text, no chips. Chips are for
+    // live metrics; see the bottom border.
     const right =
       theme.fg("success", ` ${level} `) + theme.fg("muted", `${model} `);
+    // Click range for the model label: it ends one cell before the trailing
+    // corner, starting after the thinking level and its separating space.
+    this.modelEnd = width - 2;
+    this.modelStart = this.modelEnd - visibleWidth(model) - 1;
     // Cost/context scan the whole session — served from an event-invalidated
     // cache so typing does no per-keystroke session walks.
+    const contextText = this.options.getStats().contextText;
     const left =
       this.renderWorkingStatus(width, visibleWidth(right)) ??
-      theme.fg("muted", ` ${this.options.getStats().contextText} `);
+      chip(theme, contextToken(ctx), contextText);
 
     return fitBorder(
       left,
@@ -221,45 +312,74 @@ export class AmpEditor extends CustomEditor {
     const path = Paths.abbreviateHome(ctx.sessionManager.getCwd());
     const git = formatGit(this.options.getGitState(), theme);
 
-    const burn =
+    const costText =
       stats.burnRate >= 0.05
-        ? theme.fg("dim", ` $${stats.burnRate.toFixed(2)}/h `)
-        : "";
-    const cost =
-      stats.cost > 0
-        ? theme.fg("muted", ` $${stats.cost.toFixed(2)} `) + burn
-        : "";
+        ? `$${stats.cost.toFixed(2)}  $${stats.burnRate.toFixed(2)}/h`
+        : `$${stats.cost.toFixed(2)}`;
+    const cost = stats.cost > 0 ? chip(theme, "muted", costText) + " " : "";
     const activity = ActivityLine.getText();
     // Keep the caption short; explicit ellipsis marks truncation (the
     // border itself would otherwise cut silently).
     const caption = activity
       ? truncateToWidth(activity, Math.max(0, width - 40), "…")
       : undefined;
-    const left = caption ? `${cost}${theme.fg("dim", ` ${caption} `)}` : cost;
+    // Transient agent states outrank the passive caption and get a
+    // meaning-carrying color: compaction is amber (the session is about to
+    // change under the user's feet), verification is accent (an audit the
+    // user asked for is in flight).
+    const agentState = AgentState.get();
+    let left: string;
+    if (agentState.label) {
+      const toneToken = agentState.tone === "compact" ? "warning" : "accent";
+      left = `${cost}${bracket(theme, toneToken, agentState.label)}`;
+    } else {
+      left = caption
+        ? `${cost}${theme.fg("dim", ` ${caption} `)}`
+        : cost.trimEnd();
+    }
     // Click range for the caption: 1 space after the leading border, then
     // the cost text, then a space before the caption itself.
     this.activityStart = activity ? visibleWidth(cost) + 2 : -1;
     this.activityEnd = activity ? visibleWidth(left) - 2 : -1;
     const journal = JournalLine.getText();
     const journalText = journal ? theme.fg("dim", ` ${journal} `) : "";
+    // Path and branch default compact — basename and icon-only — because
+    // their full forms are reference data rarely needed mid-thought, and
+    // every column they occupy pushes live content out of narrow panes.
+    // Clicking either expands it in place; clicking again collapses.
+    const pathText = this.expandPath ? path : basename(path);
+    const gitState = this.options.getGitState();
+    const gitCompact = formatGitCompact(gitState, theme);
+    const gitShown = this.expandBranch ? git.trimEnd() : gitCompact;
     const right =
       journalText +
-      theme.fg("muted", ` ${path}`) +
-      git +
+      theme.fg("muted", ` ${pathText}`) +
+      gitShown +
       theme.fg("muted", " ");
     // Click range for the memory indicator: it sits at the far right of the
     // bottom border, before the path. Compute from the end since the border
     // right-aligns the whole segment.
+    const rightStart = width - 1 - visibleWidth(right);
     if (journal) {
       // fitBorder places the right segment at [width-1-rightWidth, width-2]
       // with a trailing corner cell at width-1; the journal label is the
       // segment's first piece, before any truncation affects the path.
       const journalWidth = visibleWidth(journalText);
-      this.journalStart = width - 1 - visibleWidth(right);
+      this.journalStart = rightStart;
       this.journalEnd = this.journalStart + journalWidth - 1;
     } else {
       this.journalStart = -1;
       this.journalEnd = -1;
+    }
+    // Path follows the journal text; the branch segment follows the path.
+    const pathWidth = visibleWidth(` ${pathText}`);
+    this.pathStart = rightStart + visibleWidth(journalText);
+    this.pathEnd = this.pathStart + pathWidth - 1;
+    const gitWidth = visibleWidth(gitShown);
+    this.gitStart = this.pathEnd + 1;
+    this.gitEnd = gitWidth > 0 ? this.gitStart + gitWidth - 1 : -1;
+    if (gitWidth === 0) {
+      this.gitStart = -1;
     }
 
     return fitBorder(
@@ -274,6 +394,20 @@ export class AmpEditor extends CustomEditor {
   public override handleMouse(
     event: TuiMouseEvent
   ): TuiMouseEventResult | undefined {
+    // The model label sits in the top border (first rendered row); clicking
+    // it toggles the provider prefix.
+    if (
+      event.type === "click" &&
+      event.button === "left" &&
+      event.y === 0 &&
+      this.modelStart >= 0 &&
+      event.x >= this.modelStart &&
+      event.x <= this.modelEnd
+    ) {
+      this.showProviderPrefix = !this.showProviderPrefix;
+      void PimSettings.setPowerlineShowProviderPrefix(this.showProviderPrefix);
+      return { handled: true };
+    }
     // The activity caption sits in the bottom border (last rendered row).
     if (
       event.type === "click" &&
@@ -296,6 +430,22 @@ export class AmpEditor extends CustomEditor {
         JournalLine.toggle();
         return { handled: true };
       }
+      if (
+        this.gitStart >= 0 &&
+        event.x >= this.gitStart &&
+        event.x <= this.gitEnd
+      ) {
+        this.expandBranch = !this.expandBranch;
+        return { handled: true };
+      }
+      if (
+        this.pathStart >= 0 &&
+        event.x >= this.pathStart &&
+        event.x <= this.pathEnd
+      ) {
+        this.expandPath = !this.expandPath;
+        return { handled: true };
+      }
     }
     return super.handleMouse(event);
   }
@@ -314,6 +464,7 @@ export class AmpEditor extends CustomEditor {
         ...Array.from({ length: missingInputLines }, () => " ".repeat(width))
       );
     }
+
     return lines;
   }
 

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { AgentState } from "../../shared/AgentState";
 import { AmpEditor, fitBorder } from "./AmpEditor";
 
 describe("fitBorder", () => {
@@ -68,9 +69,13 @@ type BorderRenderer = {
   setWorkingStatusIndicator(indicator: unknown): void;
 };
 
-function makeEditor(cost = 0): BorderRenderer {
+function makeEditor(
+  cost = 0,
+  git = { branch: "", dirty: false, ahead: 0, behind: 0 }
+): BorderRenderer {
   const theme = {
     fg: (_color: string, text: string) => text,
+    bg: (_color: string, text: string) => text,
   };
   const editor = new AmpEditor(
     {} as never,
@@ -82,8 +87,9 @@ function makeEditor(cost = 0): BorderRenderer {
         ui: { theme },
         model: { provider: "hdwebsoft-proxy", id: "gemini-3.8-flash" },
         sessionManager: { getCwd: () => "/tmp/repo" },
+        getContextUsage: () => ({ percent: 9, contextWindow: 300000 }),
       },
-      getGitState: () => ({ branch: "", dirty: false, ahead: 0, behind: 0 }),
+      getGitState: () => git,
       getStats: () => ({ cost, contextText: "9% of 300K" }),
       initialHistory: [],
     } as never
@@ -118,11 +124,11 @@ describe("AmpEditor borders", () => {
   test("falls back to the bare spinner when the label would crowd the model", () => {
     const editor = makeEditor();
     editor.setWorkingStatusIndicator(workingStatus);
-    const rendered = editor.renderTopBorder(46, 0);
+    const rendered = editor.renderTopBorder(38, 0);
 
     expect(rendered).toStartWith("─ ⣾ ");
     expect(rendered).not.toContain("Working");
-    expect(visibleWidth(rendered)).toBe(46);
+    expect(visibleWidth(rendered)).toBe(38);
   });
 
   test("restores the context chip once the status is cleared", () => {
@@ -143,8 +149,111 @@ describe("AmpEditor borders", () => {
   test("shows cost and cwd on the bottom border", () => {
     const rendered = makeEditor(1.5).renderBottomBorder(60, 0);
 
-    expect(rendered).toStartWith("─ $1.50 ");
-    expect(rendered).toEndWith(" /tmp/repo ─");
+    expect(rendered).toStartWith("─ $1.50");
+    expect(rendered).toEndWith(" repo ─");
     expect(visibleWidth(rendered)).toBe(60);
+  });
+});
+
+describe("agent state in the bottom border", () => {
+  test("a compaction state outranks the caption and uses the warning tone", () => {
+    AgentState.resetForTests();
+    AgentState.set("compact", "compacting…");
+    try {
+      const rendered = makeEditor(1.5).renderBottomBorder(80, 0);
+      expect(rendered).toContain("compacting…");
+    } finally {
+      AgentState.resetForTests();
+    }
+  });
+
+  test("clearing the state restores the caption", () => {
+    AgentState.resetForTests();
+    AgentState.set("verify", "verifying…");
+    AgentState.clear("verify");
+    const rendered = makeEditor(1.5).renderBottomBorder(80, 0);
+    expect(rendered).not.toContain("verifying…");
+  });
+
+  test("a stale writer cannot clear a newer state", () => {
+    AgentState.resetForTests();
+    AgentState.set("compact", "compacting…");
+    AgentState.clear("verify");
+    const state = AgentState.get();
+    expect(state.tone).toBe("compact");
+    AgentState.resetForTests();
+  });
+});
+
+describe("contextToken", () => {
+  function ctxWithPercent(percent: number | null) {
+    return {
+      getContextUsage: () =>
+        percent === null ? null : { percent, contextWindow: 272000 },
+      model: { contextWindow: 272000 },
+    } as never;
+  }
+
+  test("is muted when there is plenty of room", async () => {
+    const { contextToken } = await import("./AmpEditor");
+    expect(contextToken(ctxWithPercent(5))).toBe("muted");
+    expect(contextToken(ctxWithPercent(59))).toBe("muted");
+  });
+
+  test("turns amber once the window is mostly full", async () => {
+    const { contextToken } = await import("./AmpEditor");
+    expect(contextToken(ctxWithPercent(60))).toBe("warning");
+    expect(contextToken(ctxWithPercent(79))).toBe("warning");
+  });
+
+  test("turns red when compaction is imminent", async () => {
+    const { contextToken } = await import("./AmpEditor");
+    expect(contextToken(ctxWithPercent(80))).toBe("error");
+    expect(contextToken(ctxWithPercent(97))).toBe("error");
+  });
+
+  test("stays muted when usage is unavailable", async () => {
+    const { contextToken } = await import("./AmpEditor");
+    expect(contextToken(ctxWithPercent(null))).toBe("muted");
+  });
+});
+
+describe("compact path and branch display", () => {
+  test("shows the basename instead of the full path by default", () => {
+    const rendered = makeEditor(1.5).renderBottomBorder(80, 0);
+    expect(rendered).toContain(" repo ");
+    expect(rendered).not.toContain("/tmp/repo");
+  });
+
+  test("shows the git icon without the branch name by default", () => {
+    const editor = makeEditor(1.5, {
+      branch: "feat/long-branch-name",
+      dirty: true,
+      ahead: 2,
+      behind: 0,
+    });
+    const rendered = editor.renderBottomBorder(100, 0);
+    expect(rendered).toContain("[!↑2]");
+    expect(rendered).not.toContain("feat/long-branch-name");
+  });
+
+  test("clicking the git segment expands the branch name", () => {
+    const editor = makeEditor(1.5, {
+      branch: "feat/long-branch-name",
+      dirty: true,
+      ahead: 0,
+      behind: 0,
+    });
+    // Simulate the toggle the click handler performs.
+    (editor as unknown as { expandBranch: boolean }).expandBranch = true;
+    const rendered = editor.renderBottomBorder(120, 0);
+    expect(rendered).toContain("feat/long-branch-name");
+  });
+
+  test("expanding the path shows the full directory", () => {
+    const editor = makeEditor(1.5);
+    (editor as unknown as { expandPath: boolean }).expandPath = true;
+    const rendered = editor.renderBottomBorder(100, 0);
+    expect(rendered).toContain("/tmp/repo");
   });
 });

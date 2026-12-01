@@ -4,6 +4,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
+import { AgentState } from "../../shared/AgentState";
 import { PimSettings } from "../../shared/PimSettings";
 import { PromptHistory } from "../../shared/PromptHistory";
 import { StartupRender } from "../../shared/StartupRender";
@@ -198,6 +199,18 @@ export default function (pi: ExtensionAPI): void {
   pi.on("session_compact", invalidateStats);
   pi.on("session_tree", invalidateStats);
   pi.on("model_select", invalidateStats);
+
+  // Surface compaction in the footer while it runs — it rewrites the
+  // session under the user's feet, so it should not look like ordinary work.
+  pi.on("session_before_compact", () => {
+    AgentState.set("compact", "compacting…");
+  });
+  pi.on("session_compact", () => {
+    AgentState.clear("compact");
+  });
+  pi.on("session_compact_failed", () => {
+    AgentState.clear("compact");
+  });
 
   pi.on("session_shutdown", () => {
     activeChromeCleanup?.();

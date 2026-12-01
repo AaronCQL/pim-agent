@@ -209,3 +209,30 @@ describe("loadConfig", () => {
     }
   });
 });
+
+describe("collapseReport", () => {
+  test("short reports render in full regardless of expansion state", async () => {
+    const { collapseReport } = await import("./index");
+    const lines = collapseReport("a\nb\nc", false);
+    expect(lines).toEqual(["a", "b", "c"]);
+  });
+
+  test("long reports collapse to a hint plus the verdict tail", async () => {
+    const { collapseReport } = await import("./index");
+    const report = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join(
+      "\n"
+    );
+    const lines = collapseReport(report, false);
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe("… 17 earlier lines — /verify-report to expand");
+    expect(lines[3]).toBe("line 20");
+  });
+
+  test("expanded reports render in full", async () => {
+    const { collapseReport } = await import("./index");
+    const report = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join(
+      "\n"
+    );
+    expect(collapseReport(report, true)).toHaveLength(20);
+  });
+});

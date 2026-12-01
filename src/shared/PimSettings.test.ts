@@ -46,6 +46,7 @@ describe("PimSettings", () => {
     await expect(PimSettings.get("tps")).resolves.toEqual({ enabled: false });
     await expect(PimSettings.get("powerline")).resolves.toEqual({
       enabled: true,
+      showProviderPrefix: true,
     });
     await expect(PimSettings.get("exa")).resolves.toEqual({});
     await expect(PimSettings.get("jina")).resolves.toEqual({});
@@ -59,7 +60,7 @@ describe("PimSettings", () => {
     expect(path).toBe(join(testPimHomeDir!, "settings.json"));
     expect(await Bun.file(path).json()).toEqual({
       tps: { enabled: false },
-      powerline: { enabled: true },
+      powerline: { enabled: true, showProviderPrefix: true },
       exa: { apiKey: "exa-test" },
       jina: { apiKey: "jina-test" },
       painter: {},

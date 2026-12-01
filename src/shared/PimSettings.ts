@@ -16,8 +16,12 @@ const Schema = Type.Object({
   powerline: Type.Object(
     {
       enabled: Type.Boolean({ default: true }),
+      // Show the provider prefix in the footer model label
+      // ("hdwebsoft-proxy/gpt-6-luna" vs "gpt-6-luna"). Clicking the model
+      // label in the footer toggles this.
+      showProviderPrefix: Type.Boolean({ default: true }),
     },
-    { default: { enabled: true } }
+    { default: { enabled: true, showProviderPrefix: true } }
   ),
   exa: Type.Object(
     {
@@ -141,6 +145,20 @@ export class PimSettings {
     const dir = Paths.pimHomeDir();
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await chmod(dir, 0o700);
+  }
+
+  public static async getPowerlineShowProviderPrefix(): Promise<boolean> {
+    return (await PimSettings.get("powerline")).showProviderPrefix;
+  }
+
+  public static async setPowerlineShowProviderPrefix(
+    show: boolean
+  ): Promise<void> {
+    const current = await PimSettings.get("powerline");
+    await PimSettings.set("powerline", {
+      ...current,
+      showProviderPrefix: show,
+    });
   }
 
   public static async getExaApiKey(): Promise<string | undefined> {

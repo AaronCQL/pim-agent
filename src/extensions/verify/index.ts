@@ -4,6 +4,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { AgentState } from "../../shared/AgentState";
 import { runSubagent } from "../subagent/subagent";
 import { extractEvidence, renderEvidence } from "./evidence";
 
@@ -39,6 +40,20 @@ Rules:
 MECHANICAL EVIDENCE (extracted from the session transcript, zero interpretation):
 `;
 
+// Collapsed by default: a full report can run 40 lines and shove the
+// editor off screen. Verification reports end with the overall verdict, so
+// the collapsed view keeps the tail plus a one-line hint pointing at the
+// expand toggle. Short reports always render in full.
+export function collapseReport(report: string, expanded: boolean): string[] {
+  const lines = report.split("\n").slice(0, 60);
+  if (expanded || lines.length <= 5) {
+    return lines;
+  }
+  const tail = lines.slice(-3);
+  const hidden = lines.length - tail.length;
+  return [`… ${hidden} earlier lines — /verify-report to expand`, ...tail];
+}
+
 export default function verify(pi: ExtensionAPI): void {
   let dirtyFiles = 0;
   let nudgedForBatch = false;
@@ -57,6 +72,7 @@ export default function verify(pi: ExtensionAPI): void {
       return;
     }
     verifying = true;
+    AgentState.set("verify", "verifying…");
 
     // Acknowledge the batch regardless of outcome — re-verifying is the
     // user's call once they've read the report.
@@ -105,10 +121,9 @@ export default function verify(pi: ExtensionAPI): void {
           .trim();
 
         if (ctx.hasUI) {
-          // Widget, not notify: a verification report is meant to be read
-          // carefully, and it can run long.
-          const lines = report.split("\n");
-          ctx.ui.setWidget("verify-report", lines.slice(0, 40));
+          latestReport = report;
+          reportExpanded = false;
+          renderReportWidget(ctx);
         } else {
           console.log(report);
         }
@@ -122,6 +137,7 @@ export default function verify(pi: ExtensionAPI): void {
       }
     } finally {
       verifying = false;
+      AgentState.clear("verify");
     }
   }
 
@@ -163,6 +179,38 @@ export default function verify(pi: ExtensionAPI): void {
   pi.on("session_shutdown", () => {
     dirtyFiles = 0;
     nudgedForBatch = false;
+  });
+
+  let latestReport: string | null = null;
+  let reportExpanded = false;
+
+  // Collapsed by default: a full report can run 40 lines and shove the
+  // editor off screen. The verdict lives in the last lines of these reports,
+  // so the collapsed view keeps the tail (where the overall verdict sits)
+  // plus a hint; /verify-report toggles the full text.
+  function renderReportWidget(ctx: ExtensionContext): void {
+    if (!ctx.hasUI || latestReport === null) {
+      return;
+    }
+    ctx.ui.setWidget(
+      "verify-report",
+      collapseReport(latestReport, reportExpanded)
+    );
+  }
+
+  pi.registerCommand("verify-report", {
+    description:
+      "Toggle the verification report between collapsed and full: /verify-report",
+    handler: async (_args: string, ctx: ExtensionContext) => {
+      if (latestReport === null) {
+        if (ctx.hasUI) {
+          ctx.ui.notify("No verification report yet this session.", "info");
+        }
+        return;
+      }
+      reportExpanded = !reportExpanded;
+      renderReportWidget(ctx);
+    },
   });
 
   // `verify-agent-changes` is the self-explanatory canonical name; `factcheck`
