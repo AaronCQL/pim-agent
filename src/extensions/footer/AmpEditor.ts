@@ -21,6 +21,7 @@ import { ActivityLine } from "../../shared/ActivityLine";
 import { AgentState } from "../../shared/AgentState";
 import { JournalLine } from "../../shared/JournalLine";
 import { NextActionLine } from "../../shared/NextActionLine";
+import { NotesLine } from "../../shared/NotesLine";
 import { VerifyLine } from "../../shared/VerifyLine";
 import { Paths } from "../../shared/Paths";
 import { PimSettings } from "../../shared/PimSettings";
@@ -236,6 +237,8 @@ export class AmpEditor extends CustomEditor {
   private gitEnd = -1;
   private verifyStart = -1;
   private verifyEnd = -1;
+  private notesStart = -1;
+  private notesEnd = -1;
 
   public constructor(
     tui: TUI,
@@ -252,6 +255,7 @@ export class AmpEditor extends CustomEditor {
     JournalLine.setRenderTrigger(() => tui.requestRender());
     AgentState.setRenderTrigger(() => tui.requestRender());
     VerifyLine.setRenderTrigger(() => tui.requestRender());
+    NotesLine.setRenderTrigger(() => tui.requestRender());
     // Seed prompt history from disk so up/down arrow navigation works across
     // sessions. Uses the base addToHistory() (not the override below) so this
     // replay doesn't immediately re-persist the same entries back to disk.
@@ -390,6 +394,8 @@ export class AmpEditor extends CustomEditor {
         ? theme.fg("success", " ✓v ")
         : theme.fg("warning", " !v ")
       : "";
+    const noteCount = NotesLine.count();
+    const notesText = noteCount > 0 ? theme.fg("dim", ` ✎${noteCount} `) : "";
     // Path and branch default compact — basename and icon-only — because
     // their full forms are reference data rarely needed mid-thought, and
     // every column they occupy pushes live content out of narrow panes.
@@ -399,6 +405,7 @@ export class AmpEditor extends CustomEditor {
     const gitCompact = formatGitCompact(gitState, theme);
     const gitShown = this.expandBranch ? git.trimEnd() : gitCompact;
     const right =
+      notesText +
       verifyText +
       journalText +
       theme.fg("muted", ` ${pathText}`) +
@@ -411,24 +418,31 @@ export class AmpEditor extends CustomEditor {
     // Path follows the journal text; the branch segment follows the path.
     // fitBorder places the right segment at [width-1-rightWidth, width-2]
     // with a trailing corner cell at width-1; ranges assume no truncation.
+    if (notesText) {
+      this.notesStart = rightStart;
+      this.notesEnd = this.notesStart + visibleWidth(notesText) - 1;
+    } else {
+      this.notesStart = -1;
+      this.notesEnd = -1;
+    }
     if (verifyText) {
-      this.verifyStart = rightStart;
+      this.verifyStart = rightStart + visibleWidth(notesText);
       this.verifyEnd = this.verifyStart + visibleWidth(verifyText) - 1;
     } else {
       this.verifyStart = -1;
       this.verifyEnd = -1;
     }
-    // Journal shifts right by the verdict icon when present.
+    // Journal shifts right by the icons when present.
+    const iconsWidth = visibleWidth(notesText) + visibleWidth(verifyText);
     if (journal) {
-      this.journalStart = rightStart + visibleWidth(verifyText);
+      this.journalStart = rightStart + iconsWidth;
       this.journalEnd = this.journalStart + visibleWidth(journalText) - 1;
     } else {
       this.journalStart = -1;
       this.journalEnd = -1;
     }
     const pathWidth = visibleWidth(` ${pathText}`);
-    this.pathStart =
-      rightStart + visibleWidth(verifyText) + visibleWidth(journalText);
+    this.pathStart = rightStart + iconsWidth + visibleWidth(journalText);
     this.pathEnd = this.pathStart + pathWidth - 1;
     const gitWidth = visibleWidth(gitShown);
     this.gitStart = this.pathEnd + 1;
@@ -483,6 +497,14 @@ export class AmpEditor extends CustomEditor {
         event.x <= this.journalEnd
       ) {
         JournalLine.toggle();
+        return { handled: true };
+      }
+      if (
+        this.notesStart >= 0 &&
+        event.x >= this.notesStart &&
+        event.x <= this.notesEnd
+      ) {
+        NotesLine.toggle();
         return { handled: true };
       }
       if (

@@ -3,7 +3,7 @@ bun.lockb
 *.log
 .DS_Store
 dist/
-notes/
+/notes/
 vendor/
 __pycache__/
 benchmarks/*/runs/
