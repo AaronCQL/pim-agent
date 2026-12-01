@@ -12,7 +12,7 @@ import registerVerify, { NUDGE_THRESHOLD } from "./index";
 type Handler = (event: never, ctx: ExtensionContext) => void;
 
 function harness(): {
-  handlers: Map<string, Handler>;
+  handlers: Map<string, Handler[]>;
   commands: Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>;
   notifications: string[];
   ctx: ExtensionContext;
@@ -20,7 +20,7 @@ function harness(): {
   mutation(count: number): void;
   enableAutoVerify(on?: boolean): Promise<void>;
 } {
-  const handlers = new Map<string, Handler>();
+  const handlers = new Map<string, Handler[]>();
   const commands = new Map<
     string,
     (args: string, ctx: ExtensionContext) => Promise<void>
@@ -35,6 +35,7 @@ function harness(): {
     ui: {
       notify: (message: string) => notifications.push(message),
       setTitle: () => {},
+      setWidget: () => {},
     },
     sessionManager: {
       getEntries: () => [],
@@ -43,7 +44,11 @@ function harness(): {
 
   const pi = {
     on(event: string, handler: Handler): void {
-      handlers.set(event, handler);
+      // pi allows multiple handlers per event within one extension; mirror
+      // that in the harness so registration order never drops one.
+      const list = handlers.get(event) ?? [];
+      list.push(handler);
+      handlers.set(event, list);
     },
     registerCommand(
       name: string,
@@ -63,14 +68,15 @@ function harness(): {
     notifications,
     ctx,
     emit(event: string, data?: unknown): void {
-      handlers.get(event)?.(data as never, ctx);
+      for (const handler of handlers.get(event) ?? []) {
+        handler(data as never, ctx);
+      }
     },
     mutation(count: number): void {
       for (let i = 0; i < count; i++) {
-        handlers.get("tool_result")?.(
-          { toolName: "write", isError: false } as never,
-          ctx
-        );
+        for (const handler of handlers.get("tool_result") ?? []) {
+          handler({ toolName: "write", isError: false } as never, ctx);
+        }
       }
     },
     async enableAutoVerify(on = true): Promise<void> {
@@ -80,7 +86,9 @@ function harness(): {
         join(cwd, ".pi", "verify.json"),
         JSON.stringify({ autoVerify: on })
       );
-      handlers.get("session_start")?.({} as never, ctx);
+      for (const handler of handlers.get("session_start") ?? []) {
+        handler({} as never, ctx);
+      }
       // session_start loads the config asynchronously; give it a tick.
       await new Promise((resolve) => setTimeout(resolve, 10));
     },
@@ -106,10 +114,9 @@ describe("verify nudge", () => {
   test("failed writes do not count", () => {
     const h = harness();
     for (let i = 0; i < NUDGE_THRESHOLD * 2; i++) {
-      h.handlers.get("tool_result")?.(
-        { toolName: "write", isError: true } as never,
-        h.ctx
-      );
+      for (const handler of h.handlers.get("tool_result") ?? []) {
+        handler({ toolName: "write", isError: true } as never, h.ctx);
+      }
     }
     h.emit("agent_end", {});
     expect(h.notifications).toHaveLength(0);
@@ -118,10 +125,9 @@ describe("verify nudge", () => {
   test("read-only tools do not count", () => {
     const h = harness();
     for (let i = 0; i < NUDGE_THRESHOLD * 2; i++) {
-      h.handlers.get("tool_result")?.(
-        { toolName: "read", isError: false } as never,
-        h.ctx
-      );
+      for (const handler of h.handlers.get("tool_result") ?? []) {
+        handler({ toolName: "read", isError: false } as never, h.ctx);
+      }
     }
     h.emit("agent_end", {});
     expect(h.notifications).toHaveLength(0);

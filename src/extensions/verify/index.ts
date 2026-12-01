@@ -5,6 +5,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { AgentState } from "../../shared/AgentState";
+import { VerifyLine } from "../../shared/VerifyLine";
 import { runSubagent } from "../subagent/subagent";
 import { extractEvidence, renderEvidence } from "./evidence";
 
@@ -120,9 +121,11 @@ export default function verify(pi: ExtensionAPI): void {
           .join("\n")
           .trim();
 
+        latestReport = report;
+        VerifyLine.setVerdict(verdictOf(report));
         if (ctx.hasUI) {
-          latestReport = report;
-          reportExpanded = false;
+          reportShown = true;
+          reportRecalled = false;
           renderReportWidget(ctx);
         } else {
           console.log(report);
@@ -182,34 +185,77 @@ export default function verify(pi: ExtensionAPI): void {
   });
 
   let latestReport: string | null = null;
-  let reportExpanded = false;
+  let reportShown = false;
+  // Auto-shown after a verification (collapsed to the verdict tail) vs
+  // recalled by the user (full text — recalling means they want to read).
+  let reportRecalled = false;
 
-  // Collapsed by default: a full report can run 40 lines and shove the
-  // editor off screen. The verdict lives in the last lines of these reports,
-  // so the collapsed view keeps the tail (where the overall verdict sits)
-  // plus a hint; /verify-report toggles the full text.
-  function renderReportWidget(ctx: ExtensionContext): void {
-    if (!ctx.hasUI || latestReport === null) {
-      return;
-    }
-    ctx.ui.setWidget(
-      "verify-report",
-      collapseReport(latestReport, reportExpanded)
-    );
+  // The report is read-once, recall-rarely: it appears automatically when a
+  // verification finishes (collapsed to its verdict tail), dismisses itself
+  // as soon as the user types anything — by which point it has either been
+  // read or consciously ignored — and stays recallable through the footer's
+  // verdict icon or /verify-report. No manual expand/collapse/dismiss
+  // states: those are solutions to a problem that disappears once recall is
+  // one click away.
+  function verdictOf(report: string): "clean" | "attention" {
+    return report.includes("❌") || report.includes("⚠️")
+      ? "attention"
+      : "clean";
   }
 
-  pi.registerCommand("verify-report", {
-    description:
-      "Toggle the verification report between collapsed and full: /verify-report",
-    handler: async (_args: string, ctx: ExtensionContext) => {
-      if (latestReport === null) {
-        if (ctx.hasUI) {
-          ctx.ui.notify("No verification report yet this session.", "info");
-        }
-        return;
+  function renderReportWidget(ctx: ExtensionContext): void {
+    if (!ctx.hasUI) {
+      return;
+    }
+    if (!reportShown || latestReport === null) {
+      ctx.ui.setWidget("verify-report", undefined);
+      return;
+    }
+    const all = latestReport.split("\n").slice(0, 60);
+    const lines = reportRecalled ? all : collapseReport(latestReport, false);
+    ctx.ui.setWidget("verify-report", [
+      ctx.ui.theme.fg(
+        "dim",
+        "── verification report · independent check · click the footer verdict icon to hide ──"
+      ),
+      ...lines,
+    ]);
+  }
+
+  function toggleReport(ctx: ExtensionContext): void {
+    if (latestReport === null) {
+      if (ctx.hasUI) {
+        ctx.ui.notify("No verification report yet this session.", "info");
       }
-      reportExpanded = !reportExpanded;
+      return;
+    }
+    reportShown = !reportShown;
+    reportRecalled = reportShown;
+    renderReportWidget(ctx);
+  }
+
+  pi.on("session_start", (_event, ctx) => {
+    latestReport = null;
+    reportShown = false;
+    VerifyLine.setVerdict(undefined);
+    if (ctx.hasUI) {
+      VerifyLine.setOnToggle(() => toggleReport(ctx));
+    }
+  });
+
+  pi.on("input", (_event, ctx) => {
+    if (reportShown) {
+      reportShown = false;
+      reportRecalled = false;
       renderReportWidget(ctx);
+    }
+    return { action: "continue" };
+  });
+
+  pi.registerCommand("verify-report", {
+    description: "Toggle the verification report panel: /verify-report",
+    handler: async (_args: string, ctx: ExtensionContext) => {
+      toggleReport(ctx);
     },
   });
 

@@ -16,6 +16,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { ActivityLine } from "../../shared/ActivityLine";
 import { AgentState } from "../../shared/AgentState";
 import { JournalLine } from "../../shared/JournalLine";
+import { VerifyLine } from "../../shared/VerifyLine";
 import { Paths } from "../../shared/Paths";
 import { PimSettings } from "../../shared/PimSettings";
 import { PromptHistory } from "../../shared/PromptHistory";
@@ -228,6 +229,8 @@ export class AmpEditor extends CustomEditor {
   private pathEnd = -1;
   private gitStart = -1;
   private gitEnd = -1;
+  private verifyStart = -1;
+  private verifyEnd = -1;
 
   public constructor(
     tui: TUI,
@@ -243,6 +246,7 @@ export class AmpEditor extends CustomEditor {
     ActivityLine.setRenderTrigger(() => tui.requestRender());
     JournalLine.setRenderTrigger(() => tui.requestRender());
     AgentState.setRenderTrigger(() => tui.requestRender());
+    VerifyLine.setRenderTrigger(() => tui.requestRender());
     // Seed prompt history from disk so up/down arrow navigation works across
     // sessions. Uses the base addToHistory() (not the override below) so this
     // replay doesn't immediately re-persist the same entries back to disk.
@@ -343,6 +347,15 @@ export class AmpEditor extends CustomEditor {
     this.activityEnd = activity ? visibleWidth(left) - 2 : -1;
     const journal = JournalLine.getText();
     const journalText = journal ? theme.fg("dim", ` ${journal} `) : "";
+    // Verification verdict chip: appears once a report exists, colored by
+    // outcome — green check when everything verified clean, amber bang when
+    // anything needs a human look. Click toggles the report panel.
+    const verdict = VerifyLine.getVerdict();
+    const verifyText = verdict
+      ? verdict === "clean"
+        ? theme.fg("success", " ✓v ")
+        : theme.fg("warning", " !v ")
+      : "";
     // Path and branch default compact — basename and icon-only — because
     // their full forms are reference data rarely needed mid-thought, and
     // every column they occupy pushes live content out of narrow panes.
@@ -352,6 +365,7 @@ export class AmpEditor extends CustomEditor {
     const gitCompact = formatGitCompact(gitState, theme);
     const gitShown = this.expandBranch ? git.trimEnd() : gitCompact;
     const right =
+      verifyText +
       journalText +
       theme.fg("muted", ` ${pathText}`) +
       gitShown +
@@ -360,20 +374,27 @@ export class AmpEditor extends CustomEditor {
     // bottom border, before the path. Compute from the end since the border
     // right-aligns the whole segment.
     const rightStart = width - 1 - visibleWidth(right);
+    // Path follows the journal text; the branch segment follows the path.
+    // fitBorder places the right segment at [width-1-rightWidth, width-2]
+    // with a trailing corner cell at width-1; ranges assume no truncation.
+    if (verifyText) {
+      this.verifyStart = rightStart;
+      this.verifyEnd = this.verifyStart + visibleWidth(verifyText) - 1;
+    } else {
+      this.verifyStart = -1;
+      this.verifyEnd = -1;
+    }
+    // Journal shifts right by the verdict icon when present.
     if (journal) {
-      // fitBorder places the right segment at [width-1-rightWidth, width-2]
-      // with a trailing corner cell at width-1; the journal label is the
-      // segment's first piece, before any truncation affects the path.
-      const journalWidth = visibleWidth(journalText);
-      this.journalStart = rightStart;
-      this.journalEnd = this.journalStart + journalWidth - 1;
+      this.journalStart = rightStart + visibleWidth(verifyText);
+      this.journalEnd = this.journalStart + visibleWidth(journalText) - 1;
     } else {
       this.journalStart = -1;
       this.journalEnd = -1;
     }
-    // Path follows the journal text; the branch segment follows the path.
     const pathWidth = visibleWidth(` ${pathText}`);
-    this.pathStart = rightStart + visibleWidth(journalText);
+    this.pathStart =
+      rightStart + visibleWidth(verifyText) + visibleWidth(journalText);
     this.pathEnd = this.pathStart + pathWidth - 1;
     const gitWidth = visibleWidth(gitShown);
     this.gitStart = this.pathEnd + 1;
@@ -428,6 +449,14 @@ export class AmpEditor extends CustomEditor {
         event.x <= this.journalEnd
       ) {
         JournalLine.toggle();
+        return { handled: true };
+      }
+      if (
+        this.verifyStart >= 0 &&
+        event.x >= this.verifyStart &&
+        event.x <= this.verifyEnd
+      ) {
+        VerifyLine.toggle();
         return { handled: true };
       }
       if (
