@@ -12,10 +12,15 @@ import type {
   TuiMouseEvent,
   TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  matchesKey,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { ActivityLine } from "../../shared/ActivityLine";
 import { AgentState } from "../../shared/AgentState";
 import { JournalLine } from "../../shared/JournalLine";
+import { NextActionLine } from "../../shared/NextActionLine";
 import { VerifyLine } from "../../shared/VerifyLine";
 import { Paths } from "../../shared/Paths";
 import { PimSettings } from "../../shared/PimSettings";
@@ -256,6 +261,35 @@ export class AmpEditor extends CustomEditor {
     void PimSettings.getPowerlineShowProviderPrefix().then((show) => {
       this.showProviderPrefix = show;
     });
+  }
+
+  // When quick-reply options are offered and the editor is still empty,
+  // tab/shift+tab cycle the highlight and enter accepts — those keystrokes
+  // belong to the options bar, not the editor. Any other input falls
+  // through to normal editing (and dismisses the bar via the input event).
+  public override handleInput(data: string): void {
+    const autocompleteOpen = Boolean(
+      (this as unknown as { autocompleteState?: unknown }).autocompleteState
+    );
+    if (
+      NextActionLine.active() &&
+      this.getText().length === 0 &&
+      !autocompleteOpen
+    ) {
+      if (matchesKey(data, "shift+tab")) {
+        NextActionLine.cycle(-1);
+        return;
+      }
+      if (matchesKey(data, "tab")) {
+        NextActionLine.cycle(1);
+        return;
+      }
+      if (matchesKey(data, "enter")) {
+        NextActionLine.accept();
+        return;
+      }
+    }
+    super.handleInput(data);
   }
 
   public override addToHistory(text: string): void {

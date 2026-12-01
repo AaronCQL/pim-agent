@@ -78,6 +78,8 @@ Some HD Agent extensions can be toggled directly within the TUI as well: `/tps` 
 
 Separately, loop detection spots tool calls that repeat verbatim with identical failing results (the failure mode that burns budget in stuck tasks — Microsoft Research profiles it at 32% of spend in failed runs) and annotates the repetition evidence into the result the agent receives, plus a single user warning per loop. It never blocks — a wrong block costs correctness, an undetected loop costs only tokens. `/loopwatch off` disables it for a session. To have verification run automatically at the end of a large change batch instead of just nudging, run `/verify-agent-changes on` (session-only) or set `"autoVerify": true` in `.pi/verify.json` to make it the default.
 
+When the agent's final message reads as a decision point — a question or a proposal awaiting confirmation — a quick-reply bar appears with 2-4 short options; `ctrl+1` through `ctrl+4` submits one immediately. Generation uses a cheap-model fallback chain and only fires after a mechanical choice-point test passes, so quiet turns cost nothing. Note: ctrl+digit keys need a terminal with extended key reporting (kitty protocol); in tmux, add `set -g extended-keys on` to `~/.tmux.conf`. `/next-action off` disables it for the session.
+
 ### API Keys (Optional)
 
 HD Agent's web tools use [Exa](https://exa.ai) for searching the web and [Jina](https://jina.ai/reader/) for fetching websites as Markdown. These tools still work without API keys, but are subject to the following rate limits (as of May 2026):
