@@ -103,18 +103,24 @@ async function readPushRemote(cwd: string): Promise<string> {
 }
 
 function remoteIsProtected(
-  remote: string | null,
+  remote: string | null | undefined,
   config: GuardConfig
 ): boolean {
   if (config.protectedRemotes === undefined) {
     return true;
   }
-  // Pushes to raw URLs can point anywhere, so they keep full protection
-  // even when named remotes are scoped.
-  if (remote !== null && (remote.includes("/") || remote.includes(":"))) {
+  if (typeof remote !== "string" || remote.length === 0) {
+    // An unresolvable or missing remote must not throw — throwing inside a
+    // tool_call handler propagates as an uncaught error. Treating it as
+    // protected keeps the safe default without crashing the session.
     return true;
   }
-  return remote !== null && config.protectedRemotes.includes(remote);
+  // Pushes to raw URLs can point anywhere, so they keep full protection
+  // even when named remotes are scoped.
+  if (remote.includes("/") || remote.includes(":")) {
+    return true;
+  }
+  return config.protectedRemotes.includes(remote);
 }
 
 async function readCurrentBranch(cwd: string): Promise<string | null> {

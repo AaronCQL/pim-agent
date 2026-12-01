@@ -1,6 +1,6 @@
 const KEY = Symbol.for("pim.verify-line");
 
-export type VerifyVerdict = "clean" | "attention";
+export type VerifyVerdict = "clean" | "attention" | "risk";
 
 type State = {
   verdict: VerifyVerdict | undefined;

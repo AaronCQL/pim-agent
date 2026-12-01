@@ -298,6 +298,19 @@ describe("guard extension", () => {
     expect(verdict?.block).toBe(true);
   });
 
+  test("never throws on malformed push invocations", async () => {
+    // Regression: remote.includes crashed when the remote positional could
+    // not be resolved. Malformed pushes must not crash the handler — at
+    // worst they are blocked, never uncaught.
+    for (const cmd of [
+      "git push -- force",
+      "git push ''",
+      "git push --mirror origin main",
+    ]) {
+      await harness.call(cmd); // must not throw
+    }
+  });
+
   test("/guard off disables blocking for the session", async () => {
     await harness.command("off");
     expect(await harness.call("git push origin main")).toBeUndefined();

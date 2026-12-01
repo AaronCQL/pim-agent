@@ -47,6 +47,7 @@ describe("buildSystemPrompt", () => {
       "<autonomy_and_persistence>",
       "<investigate_before_acting>",
       "<pragmatism_and_scope>",
+      "<risk_awareness>",
       "<verification>",
       "<executing_actions_with_care>",
       "<tool_use>",

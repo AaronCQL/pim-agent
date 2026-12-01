@@ -38,8 +38,98 @@ Rules:
 - Check beyond the stated claims: skim the agent's final report for any invented APIs, config keys, file paths, or behavior descriptions that have no source in the repository. Verify the ones that matter by reading the files yourself.
 - Be concise. Output one section per verdict class, one line per claim with its evidence citation.
 
+RISK ANALYSIS (always include, even when everything verifies clean):
+After the verdict sections, assess the *files actually changed* for review risk. A risk entry is a triple, and the level is never a substitute for the what:
+- What: the concrete risk in one sentence — what breaks, for whom, why it matters (e.g. "migration has no down-path; a bad deploy cannot be rolled back without data loss", not "database changes are risky").
+- Level: low / medium / high — an ordering hint only.
+- Mitigation: the cheapest concrete action that reduces or detects it, in one sentence (e.g. "run against a staging dump first").
+
+Rules for risk entries:
+- At most 5 entries, ordered high to low. If nothing deserves attention, write "No significant review risks." — do not manufacture risk to fill the section.
+- Only files in the mechanical evidence count. Unverifiable claims are already flagged above; do not repeat them as risks.
+- Assess impact, not just danger: use the blast radius hints when present, and when a file looks risky (removed exports, many callers, or a sensitive path like migrations/auth/payments/config), read its diff yourself — \`git diff HEAD -- <path>\` — before judging. Do NOT read every diff: one to three files, chosen by how risky they look. A behavior change with the same signature is still a risk when callers depend on the old behavior.
+- Format each entry as: [level] path — what — mitigation: <action>
+
+Example:
+Review risks
+- [high] src/db/migrate.ts — migration rewrites the users table in place with no down-path; a bad deploy cannot be rolled back — mitigation: test against a staging dump of production data before deploying.
+- [low] src/extensions/notes/index.ts — new file format has no migration path for the legacy stamp, but legacy entries render unchanged so impact is cosmetic — mitigation: none needed beyond a glance.
+
 MECHANICAL EVIDENCE (extracted from the session transcript, zero interpretation):
 `;
+
+// Mechanical blast-radius hints: for edited files, list exported symbols that
+// no longer exist (deleted/renamed) and who still references them. Zero-LLM —
+// a few greps, bounded to small output. This is what lets the verifier say
+// "7 callers depend on this" instead of guessing.
+export async function blastRadiusHints(
+  cwd: string,
+  filesEdited: readonly string[]
+): Promise<string[]> {
+  const hints: string[] = [];
+  for (const file of filesEdited.slice(0, 6)) {
+    try {
+      // Symbols exported in HEAD's version but missing now were deleted or
+      // renamed — the breakage-prone ones.
+      const headProc = Bun.spawnSync(["git", "show", `HEAD:${file}`], { cwd });
+      if (headProc.exitCode !== 0) {
+        continue;
+      }
+      const before = headProc.stdout.toString();
+      const fileHandle = Bun.file(join(cwd, file));
+      if (!(await fileHandle.exists())) {
+        hints.push(`- ${file}: file deleted — all previous exports are gone`);
+        continue;
+      }
+      const after = await fileHandle.text();
+      const exportPattern =
+        /export\s+(?:async\s+)?(?:function|class|const|let)\s+([A-Za-z_$][\w$]*)/g;
+      const beforeNames = new Set<string>();
+      for (const match of before.matchAll(exportPattern)) {
+        beforeNames.add(match[1]!);
+      }
+      const afterNames = new Set<string>();
+      for (const match of after.matchAll(exportPattern)) {
+        afterNames.add(match[1]!);
+      }
+      const removed = [...beforeNames].filter((n) => !afterNames.has(n));
+      for (const name of removed.slice(0, 4)) {
+        const grepProc = Bun.spawnSync(
+          ["grep", "-rn", "--include=*.ts", "-l", name, "src"],
+          { cwd }
+        );
+        const callers =
+          grepProc.exitCode === 0
+            ? grepProc.stdout
+                .toString()
+                .trim()
+                .split("\n")
+                .filter((l) => l.length > 0 && !l.endsWith(`/${file}`))
+                .slice(0, 6)
+            : [];
+        hints.push(
+          `- ${file}: export "${name}" removed — still referenced by: ${callers.length > 0 ? callers.join(", ") : "(none found)"}`
+        );
+      }
+    } catch {
+      // Blast radius is a hint — never block verification on it.
+    }
+  }
+  return hints;
+}
+
+// The footer icon has three states: clean when nothing needs a human,
+// risk when verification passed but high-risk files deserve careful
+// review, attention when claims are unverifiable or contradicted.
+export function verdictOf(report: string): "clean" | "attention" | "risk" {
+  if (report.includes("❌") || report.includes("⚠️ Unverifiable")) {
+    return "attention";
+  }
+  if (/\[high\]/i.test(report)) {
+    return "risk";
+  }
+  return "clean";
+}
 
 // Collapsed by default: a full report can run 40 lines and shove the
 // editor off screen. Verification reports end with the overall verdict, so
@@ -103,7 +193,12 @@ export default function verify(pi: ExtensionAPI): void {
         );
       }
 
-      const prompt = `${VERIFIER_PROMPT_HEADER}\n${evidenceText}\n\nThe working directory is ${ctx.cwd}. Read files as needed to confirm or refute. End with a one-line overall verdict.`;
+      const hints = await blastRadiusHints(ctx.cwd, evidence.filesEdited);
+      const blastSection =
+        hints.length > 0
+          ? `\n\n## blast radius hints (mechanical, zero interpretation)\n${hints.join("\n")}`
+          : "";
+      const prompt = `${VERIFIER_PROMPT_HEADER}\n${evidenceText}${blastSection}\n\nThe working directory is ${ctx.cwd}. Read files as needed to confirm or refute. End with a one-line overall verdict.`;
 
       try {
         const result = await runSubagent(
@@ -197,12 +292,6 @@ export default function verify(pi: ExtensionAPI): void {
   // verdict icon or /verify-report. No manual expand/collapse/dismiss
   // states: those are solutions to a problem that disappears once recall is
   // one click away.
-  function verdictOf(report: string): "clean" | "attention" {
-    return report.includes("❌") || report.includes("⚠️")
-      ? "attention"
-      : "clean";
-  }
-
   function renderReportWidget(ctx: ExtensionContext): void {
     if (!ctx.hasUI) {
       return;

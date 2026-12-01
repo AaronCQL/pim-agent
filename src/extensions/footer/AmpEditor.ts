@@ -392,7 +392,9 @@ export class AmpEditor extends CustomEditor {
     const verifyText = verdict
       ? verdict === "clean"
         ? theme.fg("success", " ✓v ")
-        : theme.fg("warning", " !v ")
+        : verdict === "risk"
+          ? theme.fg("error", " !v ")
+          : theme.fg("warning", " !v ")
       : "";
     const noteCount = NotesLine.count();
     const notesText = noteCount > 0 ? theme.fg("dim", ` ✎${noteCount} `) : "";
