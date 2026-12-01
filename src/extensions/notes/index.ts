@@ -42,11 +42,44 @@ async function writeNotes(sessionId: string, notes: string[]): Promise<void> {
   }
 }
 
+// Notes persist the full local timestamp (YYYY-MM-DDTHH:MM) so rendering can
+// adapt to when the reader comes back — a note written yesterday means
+// something different from one written an hour ago, and only the full stamp
+// preserves that distinction.
 function stamp(): string {
   const now = new Date();
-  const hh = String(now.getHours()).padStart(2, "0");
-  const mm = String(now.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+
+const STAMP_PATTERN = /\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})\]\s*/;
+// Adaptive rendering: same-day notes show just the time, yesterday gets a
+// "yday" marker, anything older shows the date. Reading notes is almost
+// always about "how long ago did I write this", so the answer is baked in.
+export function renderStamp(line: string, now: Date = new Date()): string {
+  const iso = STAMP_PATTERN.exec(line);
+  if (!iso) {
+    // Legacy HH:MM stamps have no date information — render as written.
+    return line;
+  }
+  const written = new Date(iso[1]!);
+  const time = iso[1]!.slice(11);
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  let label: string;
+  if (sameDay(written, now)) {
+    label = time;
+  } else if (sameDay(written, yesterday)) {
+    label = `yday ${time}`;
+  } else {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    label = `${pad(written.getDate())}/${pad(written.getMonth() + 1)} ${time}`;
+  }
+  return line.replace(STAMP_PATTERN, `[${label}] `);
 }
 
 export default function notes(pi: ExtensionAPI): void {
@@ -83,7 +116,7 @@ export default function notes(pi: ExtensionAPI): void {
       ...(hidden > 0
         ? [theme.fg("dim", ` … ${hidden} earlier — /note all`)]
         : []),
-      ...visible.map((line) => theme.fg("text", ` ${line}`)),
+      ...visible.map((line) => theme.fg("text", ` ${renderStamp(line)}`)),
     ];
     ctx.ui.setWidget("notes-panel", lines);
   }
