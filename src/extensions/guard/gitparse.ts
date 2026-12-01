@@ -168,6 +168,10 @@ export type PushAnalysis = {
   readonly mirror: boolean;
   readonly noVerify: boolean;
   readonly delete: boolean;
+  // The remote positional exactly as typed ("origin", "upstream", a URL),
+  // or null for a bare `git push` — callers resolve the effective remote
+  // for those from the current branch's upstream configuration.
+  readonly remote: string | null;
   // None when positional parsing was ambiguous — callers must not block.
   readonly targets: readonly PushTarget[] | null;
 };
@@ -266,8 +270,9 @@ export function analyzePushArgs(args: readonly string[]): PushAnalysis {
     }
     positionals.push(token);
   }
+  const remote = positionals[0] ?? null;
   if (ambiguous) {
-    return { force, mirror, noVerify, delete: deletion, targets: null };
+    return { force, mirror, noVerify, delete: deletion, remote, targets: null };
   }
   const refspecs = positionals.slice(1);
   const targets: PushTarget[] = [];
@@ -289,7 +294,7 @@ export function analyzePushArgs(args: readonly string[]): PushAnalysis {
       deletion: deletion || !source,
     });
   }
-  return { force, mirror, noVerify, delete: deletion, targets };
+  return { force, mirror, noVerify, delete: deletion, remote, targets };
 }
 
 const HEAD_MUTATING =

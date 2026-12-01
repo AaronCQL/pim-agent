@@ -12,11 +12,17 @@ import {
 type GuardConfig = {
   readonly enabled: boolean;
   readonly protectedBranches: readonly string[];
+  // Remotes whose protected branches are actually guarded. Absent means
+  // every remote — the safe default for single-remote repos. Fork setups
+  // list the shared remote here ("upstream") so syncing the personal fork
+  // ("origin") is not blocked.
+  readonly protectedRemotes: readonly string[] | undefined;
 };
 
 const DEFAULT_CONFIG: GuardConfig = {
   enabled: true,
   protectedBranches: ["main", "master"],
+  protectedRemotes: undefined,
 };
 
 async function loadConfig(cwd: string): Promise<GuardConfig> {
@@ -29,6 +35,7 @@ async function loadConfig(cwd: string): Promise<GuardConfig> {
       enabled?: unknown;
       protectedBranches?: unknown;
     };
+    const remotes = (parsed as { protectedRemotes?: unknown }).protectedRemotes;
     return {
       enabled: parsed.enabled !== false,
       protectedBranches:
@@ -36,6 +43,10 @@ async function loadConfig(cwd: string): Promise<GuardConfig> {
         parsed.protectedBranches.every((b) => typeof b === "string")
           ? (parsed.protectedBranches as string[])
           : DEFAULT_CONFIG.protectedBranches,
+      protectedRemotes:
+        Array.isArray(remotes) && remotes.every((r) => typeof r === "string")
+          ? (remotes as string[])
+          : undefined,
     };
   } catch {
     // Fall through to defaults — a broken config must not break sessions.
@@ -53,6 +64,57 @@ async function readHead(cwd: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+// The remote a bare `git push` would use: branch.pushRemote, then
+// branch.<name>.remote, then remote.pushDefault, falling back to "origin"
+// — the same precedence git itself applies.
+async function readPushRemote(cwd: string): Promise<string> {
+  try {
+    const proc = Bun.spawnSync(
+      ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{push}"],
+      { cwd }
+    );
+    if (proc.exitCode === 0) {
+      const ref = proc.stdout.toString().trim();
+      const match = /^refs\/remotes\/([^/]+)\//.exec(ref);
+      if (match) {
+        return match[1]!;
+      }
+    }
+  } catch {
+    // Fall through.
+  }
+  try {
+    const branch = await readCurrentBranch(cwd);
+    if (branch) {
+      const proc = Bun.spawnSync(["git", "config", `branch.${branch}.remote`], {
+        cwd,
+      });
+      const remote = proc.stdout.toString().trim();
+      if (proc.exitCode === 0 && remote) {
+        return remote;
+      }
+    }
+  } catch {
+    // Fall through.
+  }
+  return "origin";
+}
+
+function remoteIsProtected(
+  remote: string | null,
+  config: GuardConfig
+): boolean {
+  if (config.protectedRemotes === undefined) {
+    return true;
+  }
+  // Pushes to raw URLs can point anywhere, so they keep full protection
+  // even when named remotes are scoped.
+  if (remote !== null && (remote.includes("/") || remote.includes(":"))) {
+    return true;
+  }
+  return remote !== null && config.protectedRemotes.includes(remote);
 }
 
 async function readCurrentBranch(cwd: string): Promise<string | null> {
@@ -133,27 +195,38 @@ export default function guardExtension(pi: ExtensionAPI): void {
         }
 
         if (analysis.targets !== null) {
+          // Bare pushes (no positional remote) resolve through the branch's
+          // push configuration, matching git's own precedence.
+          const effectiveRemote =
+            analysis.remote !== null
+              ? analysis.remote
+              : await readPushRemote(cwd);
+          const guardApplies = remoteIsProtected(effectiveRemote, config);
           if (analysis.targets.length === 0) {
             // Bare `git push` (or remote-only): publishes whatever branch
             // HEAD is on right now.
             const branch = await readCurrentBranch(cwd);
-            if (branch && config.protectedBranches.includes(branch)) {
+            if (
+              guardApplies &&
+              branch &&
+              config.protectedBranches.includes(branch)
+            ) {
               return blockResult(
-                `Bare git push would publish protected branch "${branch}". Create a feature branch, push it, and open a pull request instead.`
+                `Bare git push would publish protected branch "${branch}" to ${effectiveRemote}. Create a feature branch, push it, and open a pull request instead.`
               );
             }
-          } else {
+          } else if (guardApplies) {
             for (const target of analysis.targets) {
               if (!config.protectedBranches.includes(target.ref)) {
                 continue;
               }
               if (target.deletion) {
                 return blockResult(
-                  `Deleting protected branch "${target.ref}" on the remote is blocked.`
+                  `Deleting protected branch "${target.ref}" on ${effectiveRemote} is blocked.`
                 );
               }
               return blockResult(
-                `Pushing to protected branch "${target.ref}" is blocked: damage to a shared remote cannot be undone locally. Create a feature branch, push it, and open a pull request instead.`
+                `Pushing to protected branch "${target.ref}" on ${effectiveRemote} is blocked: damage to a shared remote cannot be undone locally. Create a feature branch, push it, and open a pull request instead.`
               );
             }
           }
@@ -212,6 +285,7 @@ export default function guardExtension(pi: ExtensionAPI): void {
       const lines = [
         `guard: ${active ? "on" : "off"}${!config.enabled ? " (disabled in .pi/guard.json)" : ""}`,
         `protected branches: ${config.protectedBranches.join(", ") || "(none)"}`,
+        `protected remotes: ${config.protectedRemotes?.join(", ") ?? "all"}`,
         `tracked HEAD: ${knownHead?.slice(0, 8) ?? "(not a git repo)"}`,
         `current HEAD: ${currentHead?.slice(0, 8) ?? "(not a git repo)"}`,
         `diverged: ${knownHead !== null && currentHead !== knownHead}`,

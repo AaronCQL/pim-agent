@@ -230,6 +230,74 @@ describe("guard extension", () => {
     expect(await harness.call("git push origin main")).toBeUndefined();
   });
 
+  test("scoped protectedRemotes allow pushes to unlisted remotes", async () => {
+    mkdirSync(join(dir, ".pi"), { recursive: true });
+    writeFileSync(
+      join(dir, ".pi", "guard.json"),
+      JSON.stringify({ protectedRemotes: ["upstream"] })
+    );
+    harness = createHarness(dir);
+    await harness.start();
+    const verdict = await harness.call("git push origin main");
+    expect(verdict).toBeUndefined();
+  });
+
+  test("scoped protectedRemotes still block the protected remote", async () => {
+    mkdirSync(join(dir, ".pi"), { recursive: true });
+    writeFileSync(
+      join(dir, ".pi", "guard.json"),
+      JSON.stringify({ protectedRemotes: ["upstream"] })
+    );
+    harness = createHarness(dir);
+    await harness.start();
+    const verdict = await harness.call("git push upstream main");
+    expect(verdict?.block).toBe(true);
+    expect(verdict?.reason).toContain("upstream");
+  });
+
+  test("scoped protectedRemotes resolve bare pushes through branch config", async () => {
+    mkdirSync(join(dir, ".pi"), { recursive: true });
+    writeFileSync(
+      join(dir, ".pi", "guard.json"),
+      JSON.stringify({ protectedRemotes: ["upstream"] })
+    );
+    git(dir, ["config", "branch.main.remote", "origin"]);
+    harness = createHarness(dir);
+    await harness.start();
+    // main pushes to origin, which is not protected — allowed.
+    expect(await harness.call("git push")).toBeUndefined();
+    // Repoint the branch's push remote at upstream — now blocked.
+    git(dir, ["config", "branch.main.remote", "upstream"]);
+    const verdict = await harness.call("git push");
+    expect(verdict?.block).toBe(true);
+  });
+
+  test("pushes to raw URLs stay fully protected regardless of scoping", async () => {
+    mkdirSync(join(dir, ".pi"), { recursive: true });
+    writeFileSync(
+      join(dir, ".pi", "guard.json"),
+      JSON.stringify({ protectedRemotes: ["upstream"] })
+    );
+    harness = createHarness(dir);
+    await harness.start();
+    const verdict = await harness.call(
+      "git push git@github.com:example/repo.git main"
+    );
+    expect(verdict?.block).toBe(true);
+  });
+
+  test("no protectedRemotes key keeps every remote protected", async () => {
+    mkdirSync(join(dir, ".pi"), { recursive: true });
+    writeFileSync(
+      join(dir, ".pi", "guard.json"),
+      JSON.stringify({ enabled: true })
+    );
+    harness = createHarness(dir);
+    await harness.start();
+    const verdict = await harness.call("git push origin main");
+    expect(verdict?.block).toBe(true);
+  });
+
   test("/guard off disables blocking for the session", async () => {
     await harness.command("off");
     expect(await harness.call("git push origin main")).toBeUndefined();
