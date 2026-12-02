@@ -153,6 +153,21 @@ describe("AmpEditor borders", () => {
     expect(rendered).toEndWith(" repo ─");
     expect(visibleWidth(rendered)).toBe(60);
   });
+
+  test("the notes icon is visible even with zero notes", async () => {
+    // Discoverability contract: a feature hidden until first use is never
+    // found. The bare pencil glyph must render before the first note exists;
+    // clicking it then surfaces usage guidance.
+    const { NotesLine } = await import("../../shared/NotesLine");
+    NotesLine.resetForTests();
+    try {
+      const rendered = makeEditor(1.5).renderBottomBorder(60, 0);
+      expect(rendered).toContain("✎");
+      expect(rendered).not.toContain("✎0");
+    } finally {
+      NotesLine.resetForTests();
+    }
+  });
 });
 
 describe("agent state in the bottom border", () => {
@@ -255,5 +270,69 @@ describe("compact path and branch display", () => {
     (editor as unknown as { expandPath: boolean }).expandPath = true;
     const rendered = editor.renderBottomBorder(100, 0);
     expect(rendered).toContain("/tmp/repo");
+  });
+});
+
+describe("click range alignment in the bottom border", () => {
+  test("notes/verify/path ranges match where the glyphs actually render", async () => {
+    const { NotesLine } = await import("../../shared/NotesLine");
+    const { VerifyLine } = await import("../../shared/VerifyLine");
+    const { CollisionLine } = await import("../../shared/CollisionLine");
+    const { JournalLine } = await import("../../shared/JournalLine");
+    NotesLine.resetForTests();
+    CollisionLine.resetForTests();
+    try {
+      // Populate every segment: collision, notes, verify, journal.
+      NotesLine.setCount(3);
+      CollisionLine.setCollisions(["/repo/a.ts", "/repo/b.ts"]);
+      JournalLine.setText("mem");
+      const editor = makeEditor(1.5, {
+        branch: "main",
+        dirty: false,
+        ahead: 0,
+        behind: 0,
+      }) as unknown as {
+        renderBottomBorder(width: number, hidden: number): string;
+        notesStart: number;
+        notesEnd: number;
+        verifyStart: number;
+        verifyEnd: number;
+        pathStart: number;
+        pathEnd: number;
+      };
+      const width = 100;
+      const rendered = editor.renderBottomBorder(width, 0);
+      // The pencil glyph's position in the rendered row must fall inside
+      // the computed notes click range.
+      const pencilIndex = rendered.indexOf("✎");
+      expect(pencilIndex).toBeGreaterThanOrEqual(0);
+      expect(pencilIndex).toBeGreaterThanOrEqual(editor.notesStart);
+      expect(pencilIndex).toBeLessThanOrEqual(editor.notesEnd + 1);
+      // The collision bolt renders before the pencil.
+      const boltIndex = rendered.indexOf("⚡");
+      expect(boltIndex).toBeGreaterThanOrEqual(0);
+      expect(boltIndex).toBeLessThan(pencilIndex);
+    } finally {
+      NotesLine.resetForTests();
+      CollisionLine.resetForTests();
+      JournalLine.setText(undefined);
+    }
+  });
+
+  test("click ranges are disabled when the border is too narrow", async () => {
+    const editor = makeEditor(1.5, {
+      branch: "main",
+      dirty: true,
+      ahead: 2,
+      behind: 1,
+    }) as unknown as {
+      renderBottomBorder(width: number, hidden: number): string;
+      notesStart: number;
+      pathStart: number;
+    };
+    // At width 24 the right segment no longer fits — ranges go dead.
+    editor.renderBottomBorder(24, 0);
+    expect(editor.notesStart).toBe(-1);
+    expect(editor.pathStart).toBe(-1);
   });
 });

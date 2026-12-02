@@ -123,9 +123,11 @@ export default function notes(pi: ExtensionAPI): void {
 
   async function togglePanel(ctx: ExtensionContext): Promise<void> {
     if (notes.length === 0) {
+      // The footer icon is always visible, so this click is how people
+      // discover what notes even are — make the empty state teach.
       if (ctx.hasUI) {
         ctx.ui.notify(
-          "No notes yet for this session. Add one with /note add <text>",
+          "Notes are scratch space for yourself — the agent never sees them. Jot one with /note add <text>; click ✎ again once it exists.",
           "info"
         );
       }

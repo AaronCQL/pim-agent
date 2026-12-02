@@ -401,8 +401,14 @@ export class AmpEditor extends CustomEditor {
     const collisionCount = CollisionLine.count();
     const collisionText =
       collisionCount > 0 ? theme.fg("error", ` ⚡${collisionCount} `) : "";
+    // The notes icon is always visible — a feature invisible until first
+    // use is a feature nobody discovers. Zero notes renders the bare glyph;
+    // clicking it then shows usage guidance instead of an empty panel.
     const noteCount = NotesLine.count();
-    const notesText = noteCount > 0 ? theme.fg("dim", ` ✎${noteCount} `) : "";
+    const notesText =
+      noteCount > 0
+        ? theme.fg("dim", ` ✎${noteCount} `)
+        : theme.fg("dim", " ✎ ");
     // Path and branch default compact — basename and icon-only — because
     // their full forms are reference data rarely needed mid-thought, and
     // every column they occupy pushes live content out of narrow panes.
@@ -426,31 +432,62 @@ export class AmpEditor extends CustomEditor {
     // Path follows the journal text; the branch segment follows the path.
     // fitBorder places the right segment at [width-1-rightWidth, width-2]
     // with a trailing corner cell at width-1; ranges assume no truncation.
+    // fitBorder truncates the right segment from its left edge when the
+    // border overflows. Any truncation invalidates every computed range —
+    // better dead clicks than wrong targets.
+    const leftWidthForFit = visibleWidth(left);
+    const rightFits = 2 + leftWidthForFit + visibleWidth(right) + 3 <= width;
+    if (!rightFits) {
+      this.notesStart = -1;
+      this.notesEnd = -1;
+      this.verifyStart = -1;
+      this.verifyEnd = -1;
+      this.journalStart = -1;
+      this.journalEnd = -1;
+      this.pathStart = -1;
+      this.pathEnd = -1;
+      this.gitStart = -1;
+      this.gitEnd = -1;
+      return fitBorder(
+        left,
+        right,
+        width,
+        (text) => this.borderColor(text),
+        scrollMarker(theme, "↓", hiddenLineCount)
+      );
+    }
+
+    // Segments lay out left→right as: collision, notes, verify, journal,
+    // path, git. Each range starts where the previous one ended.
+    let cursor = rightStart;
     if (notesText) {
-      this.notesStart = rightStart;
+      this.notesStart = cursor + visibleWidth(collisionText);
       this.notesEnd = this.notesStart + visibleWidth(notesText) - 1;
     } else {
       this.notesStart = -1;
       this.notesEnd = -1;
     }
     if (verifyText) {
-      this.verifyStart = rightStart + visibleWidth(notesText);
+      this.verifyStart =
+        cursor + visibleWidth(collisionText) + visibleWidth(notesText);
       this.verifyEnd = this.verifyStart + visibleWidth(verifyText) - 1;
     } else {
       this.verifyStart = -1;
       this.verifyEnd = -1;
     }
-    // Journal shifts right by the icons when present.
-    const iconsWidth = visibleWidth(notesText) + visibleWidth(verifyText);
+    const iconsWidth =
+      visibleWidth(collisionText) +
+      visibleWidth(notesText) +
+      visibleWidth(verifyText);
     if (journal) {
-      this.journalStart = rightStart + iconsWidth;
+      this.journalStart = cursor + iconsWidth;
       this.journalEnd = this.journalStart + visibleWidth(journalText) - 1;
     } else {
       this.journalStart = -1;
       this.journalEnd = -1;
     }
     const pathWidth = visibleWidth(` ${pathText}`);
-    this.pathStart = rightStart + iconsWidth + visibleWidth(journalText);
+    this.pathStart = cursor + iconsWidth + visibleWidth(journalText);
     this.pathEnd = this.pathStart + pathWidth - 1;
     const gitWidth = visibleWidth(gitShown);
     this.gitStart = this.pathEnd + 1;
