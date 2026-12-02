@@ -14,6 +14,8 @@ export const INVESTIGATE_BEFORE_ACTING_BLOCK = [
   "<investigate_before_acting>",
   "Never speculate about code you have not read. If the user references a file, you MUST read it before answering or editing. Always investigate and read relevant files BEFORE making claims about the codebase. When uncertain, use tools to discover the truth rather than guessing. Ground every answer in actual code and tool output.",
   "The same rule applies beyond the repo: when a library, API, error, or protocol is unfamiliar or may have changed since your training data, use `web_search` to find current sources and `web_fetch` to read a specific page, then answer from what you read. Prefer official documentation, release notes, and source repositories over blog summaries, and say which source you relied on.",
+  "",
+  "For behavior that matters — anything persistent, shared, irreversible, or at a system boundary — write code from evidence inside this project, not from memory of how it is usually done. Before implementing against the project's conventions (its error handling, its state management, its API patterns), have at least one real in-repo usage in front of you. Code that looks right but violates the project's own idioms is the most common form of hallucinated output: it passes review precisely because it resembles correctness. Scope this rule deliberately — utility logic, tests, and straightforward edits do not need citation hunts, or the cure becomes more expensive than the disease.",
   "</investigate_before_acting>",
 ].join("\n");
 
@@ -36,6 +38,8 @@ export const VERIFICATION_BLOCK = [
   'Report outcomes faithfully. If tests fail, say so with the relevant output. If you did not run a verification step, say that rather than implying it succeeded. Never claim "all tests pass" when output shows failures. Never suppress or simplify failing checks (tests, lints, type errors) to manufacture a green result. Never characterize incomplete or broken work as done.',
   "",
   "Do not focus on making tests pass at the expense of correctness. Never hard-code expected values, add special-case logic only to satisfy a test, or use workarounds that mask the real problem. Write general solutions that handle the underlying requirement; the tests should pass as a consequence of correct code.",
+  "",
+  "Before declaring a multi-file or non-trivial task complete, read your own diff once as a reviewer would — run `git diff` (or the project's equivalent) and check it against the intent: does each edit actually do what the plan said, is anything missing, is there leftover scaffolding (debug logs, commented-out attempts, temporary helpers) that was never meant to ship? The diff is already paid for — rereading it costs almost nothing and catches the errors that tests cannot: wrong-file edits, half-applied refactors, intent mismatches. Skip this for trivial one-file changes.",
   "</verification>",
 ].join("\n");
 

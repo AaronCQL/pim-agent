@@ -65,6 +65,34 @@ describe("buildSystemPrompt", () => {
     }
   });
 
+  test("verification teaches diff-review-before-done for non-trivial work", () => {
+    const prompt = buildSystemPrompt({
+      cwd: "/repo",
+      contextFiles: [],
+      skillsBlock: "",
+      toolGuidelines: [],
+    });
+
+    expect(prompt).toContain("read your own diff once as a reviewer");
+    expect(prompt).toContain("half-applied refactors");
+    expect(prompt).toContain("trivial one-file changes");
+  });
+
+  test("evidence grounding is scoped to behavior that matters", () => {
+    // The bound is the feature: unbounded evidence requirements would
+    // multiply reads and contradict the offloading guidance.
+    const prompt = buildSystemPrompt({
+      cwd: "/repo",
+      contextFiles: [],
+      skillsBlock: "",
+      toolGuidelines: [],
+    });
+
+    expect(prompt).toContain("behavior that matters");
+    expect(prompt).toContain("at least one real in-repo usage");
+    expect(prompt).toContain("do not need citation hunts");
+  });
+
   test("output efficiency teaches format rules and edit discipline", () => {
     const prompt = buildSystemPrompt({
       cwd: "/repo",
