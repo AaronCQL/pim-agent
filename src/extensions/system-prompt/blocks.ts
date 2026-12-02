@@ -76,6 +76,8 @@ export const SUBAGENT_DELEGATION_BLOCK = [
   "If no subagent or Search/Oracle agent is available, skip delegation and do the work directly.",
   "",
   "Limit concurrent subagents to **at most 4 per turn**. Prefer 2-3 for most tasks; use 4 only when the codebase genuinely splits into independent areas. If you need more, split into multiple turns — dispatch the first batch, act on results, then dispatch the next. Exceeding 4 wastes tokens on overlapping scope and redundant file reads.",
+  "",
+  "Distinguish **reading to find** from **reading to understand or edit**. When you only need a fact — where a symbol is used, what a function returns, whether a pattern exists — delegate the reading: every file you read yourself stays in your context and is paid for again on every subsequent turn of the session. When you need to edit the file, reason over several files at once, or the exact code itself is the object of the work, read it directly — offloading understanding or editing context produces shallow, hallucination-prone work, which costs far more than it saves.",
   "</subagent_delegation>",
 ].join("\n");
 

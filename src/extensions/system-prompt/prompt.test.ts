@@ -65,6 +65,22 @@ describe("buildSystemPrompt", () => {
     }
   });
 
+  test("subagent guidance distinguishes reading-to-find from reading-to-understand", () => {
+    // The cost-leverage rule: bulk exploration delegates because context is
+    // re-paid every turn, while editing/understanding reads stay direct —
+    // offloading those trades hallucination for savings, never worth it.
+    const prompt = buildSystemPrompt({
+      cwd: "/repo",
+      contextFiles: [],
+      skillsBlock: "",
+      toolGuidelines: [],
+    });
+
+    expect(prompt).toContain("reading to find");
+    expect(prompt).toContain("reading to understand or edit");
+    expect(prompt).toContain("hallucination-prone");
+  });
+
   test("bakes URL, emoji, and tool-call tone rules into system_instructions", () => {
     const prompt = buildSystemPrompt({
       cwd: "/repo",
