@@ -37,22 +37,25 @@ Directions (to be detailed when worked):
   done in hd-agent via output efficiency)
 - Compaction tuning: herdr-compaction exists; measure its token savings
 
-### 2. Output quality (fewer bugs, less rework)
+### 2. Output quality — ✅ shipped 2026-12-02, PR #48
 
-- Evidence-grounding: agent must cite file:line before claims
-- Self-checking before edits land
-- Deepen verify's coverage (it already catches real bugs — 3 this week)
+Diff-review-before-done (non-trivial multi-file work rereads its own diff
+as a reviewer) and scoped evidence grounding (behavior that matters is
+written from in-repo usage, not memory — bounded so utility logic needs
+no citation hunts).
 
-### 3. Process efficiency (fewer dead ends, knowing when to stop)
+### 3. Process efficiency — ✅ shipped 2026-12-02, PR #49
 
-- Agent knowing when to ask instead of guess
-- Loopwatch already covers repetition detection
-- Better escalation when confidence is low
+Reversibility × ambiguity ask test: ask only when both axes demand it,
+state cheap assumptions inline. P0 prompt audit shipped in the same PR
+with an honest negative result — no meaningful redundancy found, natural
+language kept for model compliance.
 
-### 4. Human trust & decision efficiency
+### 4. Human trust & decision efficiency — ✅ shipped 2026-12-02, PR #50
 
-- Risk signaling, collision warnings, continuity panels already shipped
-- Remaining: calibration — helping users know when to trust vs verify
+Calibrated voice (verified / confident-but-unchecked / guess registers,
+no numeric confidence, specific-not-blanket hedging), evidence-backed
+claims, attention routing for risky work.
 
 ## Progress log
 
@@ -64,10 +67,25 @@ Directions (to be detailed when worked):
   `other` is 40% — mostly thinking-only turns + subagent orchestration,
   refinement possible later.
 
-## What remains (re-surface after each completion)
+## What remains
 
-1. Cost/speed: direction A — subagent offloading for bulk exploration
-   (now evidence-backed); direction C — model routing (riskiest, last)
-2. Output quality: evidence-grounding, self-checking, deeper verify
-3. Process efficiency: know-when-to-ask, low-confidence escalation
-4. Human trust calibration
+**All four tracks have landed their prompt-level and measurement layers
+in a single day (PRs #44–#50).** What remains is not more building — it
+is observation:
+
+1. **Measure `/cost` exploration share** over the next days of real use
+   against the 30% baseline. Decides whether A2 (harness enforcement of
+   offloading) is needed at all, or guidance alone moved behavior.
+2. **Observe guidance behavior**: does diff-review-before-done actually
+   fire on non-trivial completions? Does the ask-test reduce unnecessary
+   questions without increasing wrong guesses? Does calibrated voice
+   appear in real output without degenerating into hedge-mongering?
+3. **Direction C — model routing**: deliberately last, highest
+   hallucination risk, only worth designing once measurement data
+   exists.
+4. Output efficiency guidance (#47) and caption/click fixes (#41, #46)
+   shipped inside this window too — observe output token share over the
+   same measurement period.
+
+This roadmap now enters its observation phase. New work should be
+evidence-driven from real usage, not speculative building.
