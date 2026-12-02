@@ -371,35 +371,13 @@ export class AmpEditor extends CustomEditor {
         ? `$${stats.cost.toFixed(2)}  $${stats.burnRate.toFixed(2)}/h`
         : `$${stats.cost.toFixed(2)}`;
     const cost = stats.cost > 0 ? chip(theme, "muted", costText) + " " : "";
-    const activity = ActivityLine.getText();
-    // Keep the caption short; explicit ellipsis marks truncation (the
-    // border itself would otherwise cut silently).
-    const caption = activity
-      ? truncateToWidth(activity, Math.max(0, width - 40), "…")
-      : undefined;
-    // Transient agent states outrank the passive caption and get a
-    // meaning-carrying color: compaction is amber (the session is about to
-    // change under the user's feet), verification is accent (an audit the
-    // user asked for is in flight).
-    const agentState = AgentState.get();
-    let left: string;
-    if (agentState.label) {
-      const toneToken = agentState.tone === "compact" ? "warning" : "accent";
-      left = `${cost}${bracket(theme, toneToken, agentState.label)}`;
-    } else {
-      left = caption
-        ? `${cost}${theme.fg("dim", ` ${caption} `)}`
-        : cost.trimEnd();
-    }
-    // Click range for the caption: 1 space after the leading border, then
-    // the cost text, then a space before the caption itself.
-    this.activityStart = activity ? visibleWidth(cost) + 2 : -1;
-    this.activityEnd = activity ? visibleWidth(left) - 2 : -1;
+
+    // Right-cluster pieces are computed before the caption because they
+    // outrank it: path, git, and the status icons are reference facts the
+    // user must always see, while the caption is ambient context that
+    // survives truncation gracefully. The caption gets only what remains.
     const journal = JournalLine.getText();
     const journalText = journal ? theme.fg("dim", ` ${journal} `) : "";
-    // Verification verdict chip: appears once a report exists, colored by
-    // outcome — green check when everything verified clean, amber bang when
-    // anything needs a human look. Click toggles the report panel.
     const verdict = VerifyLine.getVerdict();
     const verifyText = verdict
       ? verdict === "clean"
@@ -427,6 +405,45 @@ export class AmpEditor extends CustomEditor {
     const gitState = this.options.getGitState();
     const gitCompact = formatGitCompact(gitState, theme);
     const gitShown = this.expandBranch ? git.trimEnd() : gitCompact;
+    const rightClusterWidth =
+      visibleWidth(collisionText) +
+      visibleWidth(notesText) +
+      visibleWidth(verifyText) +
+      visibleWidth(journalText) +
+      visibleWidth(` ${pathText}`) +
+      visibleWidth(gitShown) +
+      1;
+
+    const activity = ActivityLine.getText();
+    // The caption budget is the true remainder after both fixed sides —
+    // border corners, cost, the right cluster, and breathing room. Explicit
+    // ellipsis marks truncation; a long activity message must never push
+    // path/git off the border.
+    const captionBudget = Math.max(
+      0,
+      width - visibleWidth(cost) - rightClusterWidth - 7
+    );
+    const caption = activity
+      ? truncateToWidth(activity, captionBudget, "…")
+      : undefined;
+    // Transient agent states outrank the passive caption and get a
+    // meaning-carrying color: compaction is amber (the session is about to
+    // change under the user's feet), verification is accent (an audit the
+    // user asked for is in flight).
+    const agentState = AgentState.get();
+    let left: string;
+    if (agentState.label) {
+      const toneToken = agentState.tone === "compact" ? "warning" : "accent";
+      left = `${cost}${bracket(theme, toneToken, agentState.label)}`;
+    } else {
+      left = caption
+        ? `${cost}${theme.fg("dim", ` ${caption} `)}`
+        : cost.trimEnd();
+    }
+    // Click range for the caption: 1 space after the leading border, then
+    // the cost text, then a space before the caption itself.
+    this.activityStart = activity ? visibleWidth(cost) + 2 : -1;
+    this.activityEnd = activity ? visibleWidth(left) - 2 : -1;
     const right =
       collisionText +
       notesText +

@@ -146,6 +146,30 @@ describe("AmpEditor borders", () => {
     expect(editor.renderBottomBorder(60, 2)).toContain("↓ 2 ");
   });
 
+  test("long activity captions never push path and git off the border", async () => {
+    // Regression: the caption used to truncate against a fixed width-40
+    // guess, so a long activity message consumed the line and starved the
+    // reference data. Reference facts outrank ambient context — path and
+    // git must survive even the chattiest caption.
+    const { ActivityLine } = await import("../../shared/ActivityLine");
+    ActivityLine.setText(
+      "a very long activity message describing in great detail what the agent is currently doing with many words"
+    );
+    try {
+      const rendered = makeEditor(1.5, {
+        branch: "main",
+        dirty: true,
+        ahead: 2,
+        behind: 1,
+      }).renderBottomBorder(80, 0);
+      expect(rendered).toContain("repo");
+      expect(rendered).toContain("↑2");
+      expect(visibleWidth(rendered)).toBe(80);
+    } finally {
+      ActivityLine.setText(undefined);
+    }
+  });
+
   test("shows cost and cwd on the bottom border", () => {
     const rendered = makeEditor(1.5).renderBottomBorder(60, 0);
 
