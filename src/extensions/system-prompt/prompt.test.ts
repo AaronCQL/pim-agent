@@ -49,6 +49,7 @@ describe("buildSystemPrompt", () => {
       "<pragmatism_and_scope>",
       "<risk_awareness>",
       "<confidence_and_clarification>",
+      "<calibrated_voice>",
       "<verification>",
       "<executing_actions_with_care>",
       "<tool_use>",
@@ -64,6 +65,32 @@ describe("buildSystemPrompt", () => {
       expect(idx).toBeGreaterThan(previous);
       previous = idx;
     }
+  });
+
+  test("calibrated voice teaches registers, anti-hedging, attention routing", () => {
+    const prompt = buildSystemPrompt({
+      cwd: "/repo",
+      contextFiles: [],
+      skillsBlock: "",
+      toolGuidelines: [],
+    });
+
+    expect(prompt).toContain("Speak in the register the evidence earns");
+    expect(prompt).toContain("Never use numeric confidence scores");
+    expect(prompt).toContain("blanket disclaimers");
+    expect(prompt).toContain("attention routing only works when it is rare");
+  });
+
+  test("verification claims must carry their proof", () => {
+    const prompt = buildSystemPrompt({
+      cwd: "/repo",
+      contextFiles: [],
+      skillsBlock: "",
+      toolGuidelines: [],
+    });
+
+    expect(prompt).toContain("Claims carry their proof");
+    expect(prompt).toContain("bun test: 1253 pass 0 fail");
   });
 
   test("confidence block teaches the reversibility-ambiguity ask test", () => {
