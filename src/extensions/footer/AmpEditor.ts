@@ -21,6 +21,7 @@ import { ActivityLine } from "../../shared/ActivityLine";
 import { AgentState } from "../../shared/AgentState";
 import { JournalLine } from "../../shared/JournalLine";
 import { NextActionLine } from "../../shared/NextActionLine";
+import { CollisionLine } from "../../shared/CollisionLine";
 import { NotesLine } from "../../shared/NotesLine";
 import { VerifyLine } from "../../shared/VerifyLine";
 import { Paths } from "../../shared/Paths";
@@ -256,6 +257,7 @@ export class AmpEditor extends CustomEditor {
     AgentState.setRenderTrigger(() => tui.requestRender());
     VerifyLine.setRenderTrigger(() => tui.requestRender());
     NotesLine.setRenderTrigger(() => tui.requestRender());
+    CollisionLine.setRenderTrigger(() => tui.requestRender());
     // Seed prompt history from disk so up/down arrow navigation works across
     // sessions. Uses the base addToHistory() (not the override below) so this
     // replay doesn't immediately re-persist the same entries back to disk.
@@ -396,6 +398,9 @@ export class AmpEditor extends CustomEditor {
           ? theme.fg("error", " !v ")
           : theme.fg("warning", " !v ")
       : "";
+    const collisionCount = CollisionLine.count();
+    const collisionText =
+      collisionCount > 0 ? theme.fg("error", ` ⚡${collisionCount} `) : "";
     const noteCount = NotesLine.count();
     const notesText = noteCount > 0 ? theme.fg("dim", ` ✎${noteCount} `) : "";
     // Path and branch default compact — basename and icon-only — because
@@ -407,6 +412,7 @@ export class AmpEditor extends CustomEditor {
     const gitCompact = formatGitCompact(gitState, theme);
     const gitShown = this.expandBranch ? git.trimEnd() : gitCompact;
     const right =
+      collisionText +
       notesText +
       verifyText +
       journalText +
