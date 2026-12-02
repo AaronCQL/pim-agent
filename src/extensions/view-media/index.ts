@@ -75,6 +75,9 @@ type ViewMediaDetails = {
   readonly bytes?: number;
   readonly source?: "direct" | "vision-fallback";
   readonly visionModel?: string;
+  /** Present when a model earlier in the chain failed before this one ran —
+   *  degraded service the user should know about, not a silent fallback. */
+  readonly failoverFrom?: readonly string[];
   /** Base64 image data for terminal-only preview. Never sent to the model. */
   readonly previewData?: string;
   /** Mime type of `previewData` (PNG once the preview has been downscaled). */
@@ -475,6 +478,7 @@ export async function runVisionFallback(
   _modelRef: string,
   kind: MediaKind = "image"
 ): Promise<AgentToolResult<ViewMediaDetails> | undefined> {
+  const failed: string[] = [];
   for (const candidate of candidates) {
     if (!candidate.input.includes("image")) {
       continue;
@@ -486,6 +490,7 @@ export async function runVisionFallback(
     try {
       resolved = await ModelResolver.resolveAuth(registry, candidate);
     } catch {
+      failed.push(candidate.id);
       continue;
     }
 
@@ -517,10 +522,12 @@ export async function runVisionFallback(
           bytes,
           source: "vision-fallback" as const,
           visionModel,
+          ...(failed.length > 0 ? { failoverFrom: [...failed] } : {}),
           ...previewDetails(preview),
         } satisfies ViewMediaDetails,
       };
     } catch {
+      failed.push(candidate.id);
       if (signal?.aborted) {
         break;
       }
@@ -528,6 +535,11 @@ export async function runVisionFallback(
   }
   return undefined;
 }
+
+// Failover is per-model infrastructure health, not per-image happenstance —
+// once reported in a session, the user knows; repeating it on every image
+// would be spam. New failures (a different model dying) still notify.
+const notifiedFailovers = new Set<string>();
 
 export default function (pi: ExtensionAPI): void {
   Tools.register(pi, {
@@ -689,6 +701,19 @@ export default function (pi: ExtensionAPI): void {
         detected.kind
       );
       if (result !== undefined) {
+        const failover = result.details?.failoverFrom;
+        if (failover && failover.length > 0 && ctx.hasUI) {
+          const fresh = failover.filter((id) => !notifiedFailovers.has(id));
+          for (const id of fresh) {
+            notifiedFailovers.add(id);
+          }
+          if (fresh.length > 0) {
+            ctx.ui.notify(
+              `view_media: ${fresh.join(", ")} failed — fell back to ${result.details?.visionModel ?? "a backup model"}. The fallback works, but the primary vision provider needs attention.`,
+              "warning"
+            );
+          }
+        }
         return result;
       }
 

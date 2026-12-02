@@ -20,7 +20,10 @@ export function getTotalCost(ctx: ExtensionContext): number {
   let cost = 0;
   for (const e of ctx.sessionManager.getEntries()) {
     if (e.type === "message" && e.message.role === "assistant") {
-      cost += (e.message as AssistantMessage).usage.cost.total;
+      // Usage is optional on entries pi did not produce itself (hand-edited
+      // or imported sessions) — a missing cost must never take down the UI.
+      const usage = (e.message as AssistantMessage).usage;
+      cost += usage?.cost?.total ?? 0;
     }
   }
   return cost;
@@ -41,7 +44,7 @@ export function getBurnRate(
     if (e.type === "message" && e.message.role === "assistant") {
       const message = e.message as AssistantMessage;
       if (now - message.timestamp <= BURN_WINDOW_MS) {
-        cost += message.usage.cost.total;
+        cost += message.usage?.cost?.total ?? 0;
       }
     }
   }

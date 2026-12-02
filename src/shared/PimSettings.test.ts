@@ -100,6 +100,17 @@ describe("PimSettings", () => {
     await expect(PimSettings.getViewMediaModel()).resolves.toBe("vision-model");
   });
 
+  test("view_media default chain carries fallbacks behind the primary", async () => {
+    // The chain machinery in runVisionFallback already falls through on
+    // errors, but that only helps if the default list actually has more
+    // than one entry — a single-model default means one 503 kills vision.
+    // Clearing the configured model exercises the default rather than what
+    // the previous test wrote into the shared settings file.
+    await PimSettings.set("viewMedia", { model: "", directToModel: {} });
+    const chain = (await PimSettings.getViewMediaModel()).split(",");
+    expect(chain.length).toBeGreaterThan(1);
+  });
+
   test("reads native image generation settings with defaults", async () => {
     await expect(PimSettings.getNativeImageGenEnabled()).resolves.toBe(true);
     await expect(PimSettings.getNativeImageGenModels()).resolves.toEqual([

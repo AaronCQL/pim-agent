@@ -207,7 +207,7 @@ export class PimSettings {
   public static async getViewMediaModel(): Promise<string> {
     return (
       PimSettings.normalize((await PimSettings.get("viewMedia")).model) ??
-      "gemini-3.8-flash"
+      "gemini-3.8-flash,gpt-6-luna,glm-5-3-flash"
     );
   }
 

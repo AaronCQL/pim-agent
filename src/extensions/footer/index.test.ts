@@ -35,6 +35,25 @@ describe("getTotalCost", () => {
 
     expect(getTotalCost(ctx)).toBe(3.75);
   });
+
+  test("treats assistant entries without usage as zero instead of crashing", () => {
+    // Regression: hand-edited or imported sessions can carry assistant
+    // messages pi never produced — no usage object. The footer renders on
+    // every frame, so throwing here takes down the entire process.
+    const ctx = {
+      sessionManager: {
+        getEntries: () => [
+          {
+            type: "message",
+            message: { role: "assistant" },
+          },
+          assistant(1.5),
+        ],
+      },
+    } as unknown as ExtensionContext;
+
+    expect(getTotalCost(ctx)).toBe(1.5);
+  });
 });
 
 describe("getBurnRate", () => {

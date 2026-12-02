@@ -151,7 +151,31 @@ describe("runVisionFallback", () => {
     expect(result).toBeDefined();
     expect(result!.content[0]).toMatchObject({ text: "from gemini" });
     expect(result!.details.visionModel).toBe("gemini-flash");
+    expect(result!.details.failoverFrom).toEqual(["bad-model"]);
     expect(calls).toBe(2);
+  });
+
+  test("reports no failover when the first candidate succeeds", async () => {
+    const good = makeModel("openai", "gpt-4o");
+    const registry = makeRegistry([good], new Set(["openai"]));
+    mockFetch(() => ({
+      status: 200,
+      body: { choices: [{ message: { content: "ok" } }] },
+    }));
+
+    const result = await runVisionFallback(
+      registry,
+      [good],
+      base64,
+      mimeType,
+      100,
+      "",
+      undefined,
+      "gpt-4o"
+    );
+
+    expect(result).toBeDefined();
+    expect(result!.details.failoverFrom).toBeUndefined();
   });
 
   test("skips candidates that do not accept image input", async () => {
