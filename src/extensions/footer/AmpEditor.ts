@@ -22,6 +22,7 @@ import { AgentState } from "../../shared/AgentState";
 import { JournalLine } from "../../shared/JournalLine";
 import { NextActionLine } from "../../shared/NextActionLine";
 import { CollisionLine } from "../../shared/CollisionLine";
+import { QueueLine } from "../../shared/QueueLine";
 import { NotesLine } from "../../shared/NotesLine";
 import { VerifyLine } from "../../shared/VerifyLine";
 import { Paths } from "../../shared/Paths";
@@ -258,6 +259,7 @@ export class AmpEditor extends CustomEditor {
     VerifyLine.setRenderTrigger(() => tui.requestRender());
     NotesLine.setRenderTrigger(() => tui.requestRender());
     CollisionLine.setRenderTrigger(() => tui.requestRender());
+    QueueLine.setRenderTrigger(() => tui.requestRender());
     // Seed prompt history from disk so up/down arrow navigation works across
     // sessions. Uses the base addToHistory() (not the override below) so this
     // replay doesn't immediately re-persist the same entries back to disk.
@@ -322,10 +324,18 @@ export class AmpEditor extends CustomEditor {
         ? `${ctx.model.provider}/${modelId}`
         : modelId;
     const level = pi.getThinkingLevel();
+    // Queued steering count — the only sign that guidance typed mid-turn
+    // actually landed in pi's queue rather than vanishing. Amber because
+    // the user is waiting on it.
+    const queued = QueueLine.count();
+    const queuedText =
+      queued > 0 ? theme.fg("warning", ` ⋯${queued} queued `) : "";
     // Right side is static reference — plain text, no chips. Chips are for
     // live metrics; see the bottom border.
     const right =
-      theme.fg("success", ` ${level} `) + theme.fg("muted", `${model} `);
+      queuedText +
+      theme.fg("success", ` ${level} `) +
+      theme.fg("muted", `${model} `);
     // Click range for the model label: it ends one cell before the trailing
     // corner, starting after the thinking level and its separating space.
     this.modelEnd = width - 2;
