@@ -40,7 +40,11 @@ adoption census, and multi-window workflow guides.*
 
 ## Roadmap
 
-### Item 2 — Risk signaling in verification (NEXT, user-prioritized)
+**All four items shipped 2026-12-02.** See PRs #37–#42 on
+tuong-nguyen-vn/hd-agent. This document is now a historical record — new
+items should start a fresh roadmap.
+
+### Item 2 — Risk signaling in verification — ✅ shipped 2026-12-02, PR #37
 
 **Problem.** Verify today answers "is this claim true?" but not "how much
 should I care?" Developers are bad at risk analysis (user observation, backed
@@ -77,7 +81,7 @@ concretely, plus its mitigation.
   cheap follow-up call that only runs when claims verify clean-ish?
 - How many entries before the report is itself noise (cap?).
 
-### Item 1 — Session continuity: state-of-work on resume
+### Item 1 — Session continuity: state-of-work on resume — ✅ shipped 2026-12-02, PR #38
 
 **Problem.** "It's a goldfish." Returning users (and the agent itself after
 compaction) lose the thread. Research shows users maintain planning.md files
@@ -93,7 +97,7 @@ manually because tools lack this.
 - Explicit non-goal: agent-driven long-term memory (privacy, staleness,
   prompt-injection surface). This is continuity, not memory.
 
-### Item 3 — Collision awareness across parallel sessions
+### Item 3 — Collision awareness across parallel sessions — ✅ shipped 2026-12-02, PR #40
 
 **Problem.** Two agent sessions in the same repo edit overlapping files
 without knowing the other exists (top multi-window pain point with no good
@@ -106,7 +110,7 @@ existing solution).
   with loopwatch philosophy — false positives cost correctness.
 - Mechanical, zero-LLM.
 
-### Item 4 — Mid-run steering visibility
+### Item 4 — Mid-run steering visibility — ✅ shipped 2026-12-02, PR #42
 
 **Problem.** Pi supports steer/follow-up queues but users neither know nor
 see them; the default mental model is "wait or abort".
