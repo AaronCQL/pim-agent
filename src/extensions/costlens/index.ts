@@ -164,27 +164,51 @@ function renderReport(report: CostReport): string[] {
 }
 
 export default function costlens(pi: ExtensionAPI): void {
+  const WIDGET_KEY = "cost-report";
+  let lastCtx: ExtensionContext | null = null;
+  let shown = false;
+
+  function hidePanel(): void {
+    if (shown && lastCtx) {
+      lastCtx.ui.setWidget(WIDGET_KEY, undefined);
+    }
+    shown = false;
+  }
+
+  // Same read-once/recall-rarely pattern as verify and leftoff: the report
+  // answers a question, and once the user moves on it has served its turn.
+  pi.on("input", () => {
+    hidePanel();
+    return { action: "continue" };
+  });
+
   pi.registerCommand("cost", {
     description:
-      "Where this session's tokens went: /cost — cost by activity class and top tools",
+      "Where this session's tokens went: /cost — run again to dismiss",
     handler: async (_args: string, ctx: ExtensionContext) => {
+      lastCtx = ctx;
+      if (!ctx.hasUI) {
+        return;
+      }
+      if (shown) {
+        hidePanel();
+        return;
+      }
       const entries = ctx.sessionManager.getEntries() as unknown as EntryLike[];
       const report = analyzeCosts(entries);
       if (report.turnCount === 0) {
         ctx.ui.notify("No turns yet in this session.", "info");
         return;
       }
-      if (!ctx.hasUI) {
-        return;
-      }
       const theme = ctx.ui.theme;
-      ctx.ui.setWidget(`cost-report-${Date.now()}`, [
+      ctx.ui.setWidget(WIDGET_KEY, [
         theme.fg(
           "dim",
-          `── cost lens · ${basename(ctx.sessionManager.getCwd() ?? "")} ──`
+          `── cost lens · ${basename(ctx.sessionManager.getCwd() ?? "")} · /cost or any message dismisses ──`
         ),
         ...renderReport(report).map((line) => theme.fg("text", ` ${line}`)),
       ]);
+      shown = true;
     },
   });
 }

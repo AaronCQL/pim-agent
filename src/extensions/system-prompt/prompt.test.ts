@@ -65,6 +65,19 @@ describe("buildSystemPrompt", () => {
     }
   });
 
+  test("output efficiency teaches format rules and edit discipline", () => {
+    const prompt = buildSystemPrompt({
+      cwd: "/repo",
+      contextFiles: [],
+      skillsBlock: "",
+      toolGuidelines: [],
+    });
+
+    expect(prompt).toContain("file_path:line");
+    expect(prompt).toContain("smallest edit");
+    expect(prompt).toContain("blind trust");
+  });
+
   test("subagent guidance distinguishes reading-to-find from reading-to-understand", () => {
     // The cost-leverage rule: bulk exploration delegates because context is
     // re-paid every turn, while editing/understanding reads stay direct —

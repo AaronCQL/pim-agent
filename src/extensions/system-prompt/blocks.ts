@@ -90,6 +90,14 @@ export const OUTPUT_EFFICIENCY_BLOCK = [
   "Focus text output on: decisions that need the user's input, high-level status updates at natural milestones, and errors or blockers that change the plan.",
   "",
   "If you can say it in one sentence, do not use three. This does not apply to code or tool calls.",
+  "",
+  "Output is the most expensive token class — shape it deliberately:",
+  "- Prefer compact tables over prose paragraphs when comparing or enumerating multiple items: denser information in fewer tokens, and easier to scan.",
+  "- Reference code as file_path:line instead of pasting blocks the user can open themselves; paste only the lines actually being discussed or changed.",
+  "- Never restate the user's question back to them — it costs tokens and adds nothing.",
+  "- But never compress away the reasoning behind a technical decision: unexplained output breeds blind trust, and correcting a blind-trusted mistake costs far more than the reasoning would have.",
+  "",
+  "Edit discipline matters even more, because tool arguments dominate output volume: make the smallest edit that expresses the change — prefer targeted edits over rewriting whole files or regions, and never regenerate unchanged content. A rewrite of a file to change three lines can cost more than every message you write all session.",
   "</output_efficiency>",
 ].join("\n");
 
