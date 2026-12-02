@@ -48,6 +48,7 @@ describe("buildSystemPrompt", () => {
       "<investigate_before_acting>",
       "<pragmatism_and_scope>",
       "<risk_awareness>",
+      "<confidence_and_clarification>",
       "<verification>",
       "<executing_actions_with_care>",
       "<tool_use>",
@@ -63,6 +64,19 @@ describe("buildSystemPrompt", () => {
       expect(idx).toBeGreaterThan(previous);
       previous = idx;
     }
+  });
+
+  test("confidence block teaches the reversibility-ambiguity ask test", () => {
+    const prompt = buildSystemPrompt({
+      cwd: "/repo",
+      contextFiles: [],
+      skillsBlock: "",
+      toolGuidelines: [],
+    });
+
+    expect(prompt).toContain("hard to reverse AND genuinely ambiguous");
+    expect(prompt).toContain("assuming X; correct me if not");
+    expect(prompt).toContain("babysitting");
   });
 
   test("verification teaches diff-review-before-done for non-trivial work", () => {
