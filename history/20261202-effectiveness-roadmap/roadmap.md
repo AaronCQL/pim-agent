@@ -89,3 +89,17 @@ is observation:
 
 This roadmap now enters its observation phase. New work should be
 evidence-driven from real usage, not speculative building.
+
+## Reminder — return to optimization in a few days (user note, 2026-12-02)
+
+When revisiting, bring data and answer in order:
+
+1. `/cost` exploration share in recent deep sessions vs the 30% baseline —
+   did offload guidance (#45) move behavior? Decides A2 enforcement need.
+2. Output token share — did output discipline (#47) compress chat text?
+3. Guidance behavior evidence: diff-review firing on completions, ask-test
+   question quality, calibrated voice without hedge-mongering.
+4. If prompt structure optimization comes back on the table: lever 1 is
+   rule-count reduction (fewer rules, better compliance) — but ONLY with
+   evidence of which rules never fired. Lever 2 is context-conditional
+   loading. Lever 3 (language compression) is exhausted — do not retry.

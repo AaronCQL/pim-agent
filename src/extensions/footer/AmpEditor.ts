@@ -414,6 +414,13 @@ export class AmpEditor extends CustomEditor {
       visibleWidth(gitShown) +
       1;
 
+    // The session label answers "which window is this" at a glance across a
+    // row of terminals — the multi-window pain. It shares the caption's
+    // ambient-context class: present when it fits, first to shrink when it
+    // does not. Middot separator keeps it visually distinct inside the caption span, and because truncation cuts the tail, the label outlives the caption as width tightens.
+    const sessionName = ctx.sessionManager.getSessionName?.() ?? "";
+    const labelPrefix = sessionName ? `${sessionName} · ` : "";
+
     const activity = ActivityLine.getText();
     // The caption budget is the true remainder after both fixed sides —
     // border corners, cost, the right cluster, and breathing room. Explicit
@@ -423,8 +430,9 @@ export class AmpEditor extends CustomEditor {
       0,
       width - visibleWidth(cost) - rightClusterWidth - 7
     );
-    const caption = activity
-      ? truncateToWidth(activity, captionBudget, "…")
+    const combined = labelPrefix + (activity ?? "");
+    const caption = combined
+      ? truncateToWidth(combined, captionBudget, "…")
       : undefined;
     // Transient agent states outrank the passive caption and get a
     // meaning-carrying color: compaction is amber (the session is about to

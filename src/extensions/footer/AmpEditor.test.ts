@@ -71,7 +71,8 @@ type BorderRenderer = {
 
 function makeEditor(
   cost = 0,
-  git = { branch: "", dirty: false, ahead: 0, behind: 0 }
+  git = { branch: "", dirty: false, ahead: 0, behind: 0 },
+  sessionName = ""
 ): BorderRenderer {
   const theme = {
     fg: (_color: string, text: string) => text,
@@ -86,7 +87,10 @@ function makeEditor(
       ctx: {
         ui: { theme },
         model: { provider: "hdwebsoft-proxy", id: "gemini-3.8-flash" },
-        sessionManager: { getCwd: () => "/tmp/repo" },
+        sessionManager: {
+          getCwd: () => "/tmp/repo",
+          getSessionName: () => sessionName,
+        },
         getContextUsage: () => ({ percent: 9, contextWindow: 300000 }),
       },
       getGitState: () => git,
@@ -165,6 +169,27 @@ describe("AmpEditor borders", () => {
       expect(rendered).toContain("repo");
       expect(rendered).toContain("↑2");
       expect(visibleWidth(rendered)).toBe(80);
+    } finally {
+      ActivityLine.setText(undefined);
+    }
+  });
+
+  test("session label appears in the caption span and outlives the caption", async () => {
+    const { ActivityLine } = await import("../../shared/ActivityLine");
+    ActivityLine.setText("doing some work in this window right now");
+    try {
+      const wide = makeEditor(1.5, undefined, "fix-auth").renderBottomBorder(
+        100,
+        0
+      );
+      expect(wide).toContain("fix-auth");
+      expect(wide).toContain("·");
+      // Narrow: caption tail truncates first, identity survives
+      const narrow = makeEditor(1.5, undefined, "fix-auth").renderBottomBorder(
+        50,
+        0
+      );
+      expect(narrow).toContain("fix-auth");
     } finally {
       ActivityLine.setText(undefined);
     }
