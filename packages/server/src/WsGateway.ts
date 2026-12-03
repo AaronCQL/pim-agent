@@ -305,6 +305,8 @@ export class WsGateway {
     switch (command.type) {
       case "attach":
         return await this.attach(connection, command);
+      case "ping":
+        return {};
       case "attention": {
         const regained = command.value && !connection.attentive;
         connection.setAttentive(command.value);

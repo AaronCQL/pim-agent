@@ -22,6 +22,8 @@ export type Command =
     }
   /** An inattentive connection never marks a turn as read. */
   | { readonly id: string; readonly type: "attention"; readonly value: boolean }
+  /** Liveness check; answered immediately even before `attach`. */
+  | { readonly id: string; readonly type: "ping" }
   /** Sent mid-turn, it steers the running turn. */
   | {
       readonly id: string;

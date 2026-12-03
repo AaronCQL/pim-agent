@@ -347,11 +347,11 @@ export class SessionStore {
       (query, limit) => this.pickFiles(query, limit ?? FILE_PICKER_LIMIT),
       options.pickerDebounceMs
     );
+    this.detachWake = watchWake((online) => {
+      this.client.wake({ force: online });
+    });
     this.detachAttention = watchAttention((value) => {
       this.client.setAttention(value);
-    });
-    this.detachWake = watchWake(() => {
-      this.client.wake();
     });
   }
 

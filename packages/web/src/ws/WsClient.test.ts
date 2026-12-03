@@ -840,7 +840,7 @@ test("a connect that never answers is abandoned and retried", async () => {
   }
 });
 
-test("a dial that times out is redialled at once, and each miss waits longer", async () => {
+test("a dial that times out is redialled at once without spiraling the timeout", async () => {
   const dials: number[] = [];
   const silent = Bun.listen({
     hostname: "127.0.0.1",
@@ -855,8 +855,8 @@ test("a dial that times out is redialled at once, and each miss waits longer", a
   const one = new WsClient({
     url: `ws://127.0.0.1:${String(silent.port)}`,
     onEvent: () => undefined,
-    retryMs: 300,
-    timeoutMs: 300,
+    retryMs: 200,
+    timeoutMs: 80,
   });
   clients.push(one);
   try {
@@ -864,10 +864,10 @@ test("a dial that times out is redialled at once, and each miss waits longer", a
     await until(() => dials.length >= 4, "four dials");
     const gaps = dials.slice(1).map((at, i) => at - (dials[i] ?? 0));
 
-    // Timed out after 300ms, then no retry wait on top.
-    expect(gaps[0]).toBeLessThan(500);
-    expect(gaps[1]).toBeGreaterThanOrEqual(550);
-    expect(gaps[2]).toBeGreaterThanOrEqual(1100);
+    // Each timed-out dial stays at timeoutMs + retry pacing rather than doubling.
+    for (const gap of gaps) {
+      expect(gap).toBeLessThan(350);
+    }
   } finally {
     silent.stop(true);
   }
@@ -922,10 +922,9 @@ test("waking a live client checks the socket and keeps it", async () => {
   await one.connect();
 
   one.wake();
-  await until(() => server.of("attention").length === 1, "the probe");
+  await until(() => server.of("ping").length === 1, "the probe");
   await Bun.sleep(100);
 
-  expect(server.of("attention")[0]?.value).toBe(true);
   expect(server.of("attach")).toHaveLength(1);
   expect(one.status).toBe("open");
 });
@@ -997,11 +996,84 @@ test("waking drops an open socket that no longer answers", async () => {
 
   server.muted = true;
   one.wake();
-  await until(() => server.of("attention").length === 1, "the probe");
+  await until(() => server.of("ping").length === 1, "the probe");
   server.muted = false;
 
   await until(() => server.of("attach").length === 2, "the reconnect");
   await until(() => one.status === "open", "the reopen");
+});
+
+test("an unrelated frame during a wake probe cannot keep a dead socket open", async () => {
+  const server = record();
+  const one = client(server, () => {}, { timeoutMs: 40 });
+  await one.connect();
+
+  server.muted = true;
+  one.wake();
+  await until(() => server.of("ping").length === 1, "the probe");
+  server.emit({ type: "sessions_changed" });
+  await until(() => one.status === "reconnecting", "the probe to time out");
+
+  server.muted = false;
+  await until(() => server.of("attach").length === 2, "the reconnect");
+  await until(() => one.status === "open", "the reopen");
+});
+
+test("waking after a long silence redials immediately without waiting on a ping", async () => {
+  const server = record();
+  const one = client(server, () => {}, {
+    timeoutMs: 5000,
+    heartbeatMs: 25_000,
+  });
+  await one.connect();
+
+  const realNow = Date.now;
+  Date.now = () => realNow() + 120_000;
+  try {
+    one.wake();
+    await until(() => server.of("attach").length === 2, "the immediate redial");
+    await until(() => one.status === "open", "the reopen");
+    expect(server.of("ping")).toHaveLength(0);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("the periodic heartbeat drops a silent open socket without a wake event", async () => {
+  const server = record();
+  const one = client(server, () => {}, { heartbeatMs: 25, timeoutMs: 25 });
+  await one.connect();
+
+  server.muted = true;
+  await until(() => one.status === "reconnecting", "heartbeat timeout");
+  server.muted = false;
+
+  await until(() => server.of("attach").length === 2, "the reconnect");
+  await until(() => one.status === "open", "the reopen");
+});
+
+test("repeated sends on a silent open socket still trigger a probe and reconnect", async () => {
+  const server = record();
+  const one = client(server, () => {}, { heartbeatMs: 60_000, timeoutMs: 40 });
+  await one.connect();
+
+  server.muted = true;
+  const first = one.send({ type: "list_models" }).catch((err: Error) => err);
+  await Bun.sleep(20);
+  const second = one.send({ type: "list_models" }).catch((err: Error) => err);
+  await until(() => one.status === "reconnecting", "probe timeout");
+
+  expect(await first).toBeInstanceOf(Error);
+  expect(await second).toBeInstanceOf(Error);
+  server.muted = false;
+  await until(() => server.of("attach").length === 2, "the reconnect");
+  await until(() => one.status === "open", "the reopen");
+});
+
+test("ping is answered by the real gateway", async () => {
+  const store = await connect();
+  const response = await store.client.send({ type: "ping" });
+  expect(response.success).toBe(true);
 });
 
 test("a reconnect the server refuses is handed back", async () => {
@@ -1052,7 +1124,7 @@ test.each([false, true])(
     expect(store.state.loading).toBe(false);
     expect(store.state.connection).toBe("open");
     store.client.wake();
-    await until(() => server.of("attention").length > 0, "the wake probe");
+    await until(() => server.of("ping").length > 0, "the wake probe");
     expect(server.of("attach").map((frame) => frame.sessionId)).toEqual(
       reconnect ? [undefined, "s1"] : ["s1"]
     );
@@ -1076,14 +1148,14 @@ test("a reconnect whose attach is never answered is dropped and redialled", asyn
   expect(server.of("attach")).toHaveLength(4);
 });
 
-test("waking redials a dial that began before the sleep", async () => {
-  const dials: number[] = [];
+test("waking redials a dial that began before sleep or when forced online", async () => {
+  let dials = 0;
   const silent = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
     socket: {
       open: () => {
-        dials.push(performance.now());
+        dials++;
       },
       data: () => undefined,
     },
@@ -1092,21 +1164,29 @@ test("waking redials a dial that began before the sleep", async () => {
     url: `ws://127.0.0.1:${String(silent.port)}`,
     onEvent: () => undefined,
     retryMs: 1,
-    timeoutMs: 150,
+    timeoutMs: 5000,
   });
   clients.push(one);
+  const realNow = Date.now;
   try {
     void one.connect().catch(() => undefined);
-    // The third dial has 600ms to answer.
-    await until(() => dials.length === 3, "three dials");
-    one.wake();
-    await Bun.sleep(200);
-    expect(dials).toHaveLength(3);
+    await until(() => dials === 1, "the first dial");
 
+    // A non-forced wake during a young dial does not double-dial.
     one.wake();
-    await until(() => dials.length === 4, "the redial");
-    expect((dials[3] ?? 0) - (dials[2] ?? 0)).toBeLessThan(450);
+    await Bun.sleep(30);
+    expect(dials).toBe(1);
+
+    // An online event forces a redial immediately on the new network.
+    one.wake({ force: true });
+    await until(() => dials === 2, "the forced online redial");
+
+    // A dial that started before sleep is older than timeoutMs once the clock jumps.
+    Date.now = () => realNow() + 10_000;
+    one.wake();
+    await until(() => dials === 3, "the post-sleep redial");
   } finally {
+    Date.now = realNow;
     silent.stop(true);
   }
 });

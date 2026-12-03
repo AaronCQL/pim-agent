@@ -27,10 +27,9 @@ export type WsClientOptions = {
   readonly onStatus?: (status: ConnectionStatus) => void;
   /** A reconnect's attach was refused: the socket is open but attached to nothing. */
   readonly onRefused?: (response: ResponseEvent) => void;
-  /** The least time between two dials. */
   readonly retryMs?: number;
-  /** How long a probe on wake, or a first dial, may go unanswered; each dial that never opens doubles the next one's, to 4×, which is also what a reconnect's attach gets. */
   readonly timeoutMs?: number;
+  readonly heartbeatMs?: number;
 };
 
 type Pending = {
@@ -39,39 +38,41 @@ type Pending = {
 };
 
 const RETRY_MS = 1000;
-// A handshake that lost a packet to a waking network is redialled sooner than TCP retransmits it.
-const TIMEOUT_MS = 2000;
+const TIMEOUT_MS = 3000;
+const HEARTBEAT_MS = 25_000;
 
-/**
- * One socket and one attached session, with a seq cursor that survives reconnects.
- *
- * Never trusts the browser to report a dead socket: a suspended mobile page can lose
- * `close`, or keep an `OPEN` socket nothing reaches. Every way a socket ends goes
- * through `drop`, and `wake` checks the socket itself rather than the last event.
- */
+function unref(
+  timer: ReturnType<typeof setTimeout>
+): ReturnType<typeof setTimeout> {
+  (timer as { unref?: () => void }).unref?.();
+  return timer;
+}
+
 export class WsClient {
   private readonly options: WsClientOptions;
+  private readonly retryMs: number;
+  private readonly timeoutMs: number;
+  private readonly heartbeatMs: number;
   private readonly pending = new Map<string, Pending>();
   private socket: WebSocket | undefined;
   private target: AttachTarget;
   private cursor = 0;
   private nextId = 0;
-  private retrying = false;
-  private retry: ReturnType<typeof setTimeout> | undefined;
+  private active = false;
   private dialedAt = 0;
-  /** Dials in a row that never opened; a network this slow gets longer to answer. */
-  private misses = 0;
-  /** Frames received, from any socket; a socket that moved it is alive. */
-  private heard = 0;
-  private disposed = false;
-  /** Sent on every attach; an inattentive client never marks a turn read. */
+  private lastRecvAt = 0;
+  private pingId: string | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private abortDial: ((error: Error) => void) | undefined;
   private attention = true;
-  /** False between an `attach` and its `attached`, when frames still belong to the old session. */
   private settled = false;
   private state: ConnectionStatus = "closed";
 
   public constructor(options: WsClientOptions) {
     this.options = options;
+    this.retryMs = options.retryMs ?? RETRY_MS;
+    this.timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
+    this.heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
     this.target = {
       ...(options.sessionId === undefined
         ? {}
@@ -92,7 +93,6 @@ export class WsClient {
     return this.attention;
   }
 
-  /** The acknowledged attach cut or latest durable `seq` received after it. */
   public get seq(): number {
     return this.cursor;
   }
@@ -102,11 +102,11 @@ export class WsClient {
   }
 
   public async connect(): Promise<ResponseEvent> {
+    this.active = true;
     await this.openSocket();
     return await this.sendAttach();
   }
 
-  /** A refusal restores the previous target and cursor. */
   public async attachTo(target: AttachTarget): Promise<ResponseEvent> {
     const previous = this.target;
     const cursor = this.cursor;
@@ -114,11 +114,7 @@ export class WsClient {
     this.cursor = 0;
     const live = this.socket?.readyState === WebSocket.OPEN;
     if (!live) {
-      // Still dialling, or dead without an event: this attach dials afresh.
-      if (this.socket !== undefined) {
-        this.drop(this.socket);
-      }
-      this.cancelRetry();
+      this.teardownSocket(new Error("socket closed"));
     }
     const response = live ? await this.sendAttach() : await this.connect();
     if (!response.success) {
@@ -129,7 +125,6 @@ export class WsClient {
     return response;
   }
 
-  /** Reserve an id when the caller needs to correlate events before the response. */
   public commandId(): string {
     return `web-${++this.nextId}`;
   }
@@ -139,20 +134,27 @@ export class WsClient {
   ): Promise<ResponseEvent> {
     const socket = this.socket;
     if (socket?.readyState !== WebSocket.OPEN) {
-      // A socket that died without an event is found out here.
       if (socket !== undefined && socket.readyState !== WebSocket.CONNECTING) {
-        this.drop(socket);
+        this.onSocketLost(socket);
       }
       return Promise.reject(new Error("not connected"));
     }
     const id = command.id ?? this.commandId();
     return new Promise<ResponseEvent>((resolve, reject) => {
+      try {
+        socket.send(JSON.stringify({ ...command, id }));
+      } catch (err) {
+        this.onSocketLost(socket);
+        reject(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
       this.pending.set(id, { resolve, reject });
-      socket.send(JSON.stringify({ ...command, id }));
+      if (this.pending.size === 1) {
+        this.armHeartbeat();
+      }
     });
   }
 
-  /** Sent now if connected, otherwise on the next attach. */
   public setAttention(value: boolean): void {
     if (this.attention === value) {
       return;
@@ -164,112 +166,117 @@ export class WsClient {
     void this.send({ type: "attention", value }).catch(() => undefined);
   }
 
-  /** The page is back: replace a socket that died unannounced, and test one that looks open. */
-  public wake(): void {
-    if (this.disposed) {
+  public wake(options?: { readonly force?: boolean }): void {
+    if (!this.active) {
       return;
     }
-    // Whatever the network was before the page slept, it is another one now.
-    this.misses = 0;
     const socket = this.socket;
     if (socket?.readyState === WebSocket.OPEN) {
-      this.expect(
-        socket,
-        this.send({ type: "attention", value: this.attention })
-      );
+      // Past 3 heartbeats (> 60s desktop throttle) the page was frozen; redial without waiting on a ping.
+      if (Date.now() - this.lastRecvAt > this.heartbeatMs * 3) {
+        this.redial();
+      } else {
+        this.probe();
+      }
       return;
     }
-    // A young dial is left alone, so a burst of wake events dials once; an older one began before the sleep.
     if (
       socket?.readyState === WebSocket.CONNECTING &&
+      !options?.force &&
       Date.now() - this.dialedAt < this.timeoutMs
     ) {
       return;
     }
-    if (socket !== undefined) {
-      this.drop(socket);
-    }
-    // The retry timer may have been frozen with the page.
-    if (this.state === "reconnecting") {
-      this.cancelRetry();
-      void this.reconnect();
-    }
+    this.redial();
   }
 
   public close(): void {
-    this.disposed = true;
-    this.cancelRetry();
-    const socket = this.socket;
-    this.socket = undefined;
-    socket?.close();
-    this.rejectPending(new Error("client closed"));
+    this.active = false;
+    this.teardownSocket(new Error("client closed"));
     this.setStatus("closed");
   }
 
+  private schedule(ms: number, fire: () => void): void {
+    this.clearTimer();
+    this.timer = unref(
+      setTimeout(() => {
+        this.timer = undefined;
+        fire();
+      }, ms)
+    );
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+  }
+
   private openSocket(): Promise<void> {
-    this.setStatus(this.retrying ? "reconnecting" : "connecting");
+    this.setStatus(
+      this.state === "reconnecting" ? "reconnecting" : "connecting"
+    );
     const socket = new WebSocket(this.options.url);
     this.socket = socket;
     this.settled = false;
+    this.pingId = undefined;
     this.dialedAt = Date.now();
     socket.addEventListener("message", (event) => {
       if (this.socket === socket) {
-        this.heard++;
+        this.lastRecvAt = Date.now();
         this.receive(String((event as MessageEvent).data));
       }
     });
-    let opened = false;
     return new Promise<void>((resolve, reject) => {
-      // Any one of these ends the socket; a browser may send `error` without `close`.
+      this.abortDial = reject;
       const end = (): void => {
-        clearTimeout(timeout);
-        if (!opened && this.socket === socket) {
-          this.misses++;
-        }
         reject(new Error(`could not connect to ${this.options.url}`));
-        this.drop(socket);
+        this.onSocketLost(socket);
       };
-      // A socket stuck connecting fires no events.
-      const timeout = this.timer(end, 2 ** Math.min(this.misses, 2));
+      this.schedule(this.timeoutMs, end);
       socket.addEventListener("error", end);
       socket.addEventListener("close", end);
       socket.addEventListener("open", () => {
         if (this.socket !== socket) {
-          end();
+          socket.close();
           return;
         }
-        opened = true;
-        clearTimeout(timeout);
-        this.misses = 0;
-        this.retrying = false;
+        this.abortDial = undefined;
+        this.lastRecvAt = Date.now();
+        this.armHeartbeat();
         this.setStatus("open");
         resolve();
       });
     });
   }
 
-  /** Drops a socket that stays silent while `answer` is due; any frame at all proves it alive. */
-  private expect(socket: WebSocket, answer: Promise<unknown>, scale = 1): void {
-    const heard = this.heard;
-    const timeout = this.timer(() => {
-      if (this.heard === heard) {
-        this.drop(socket);
+  private armHeartbeat(): void {
+    if (
+      this.socket?.readyState !== WebSocket.OPEN ||
+      this.pingId !== undefined
+    ) {
+      return;
+    }
+    const delay = this.pending.size > 0 ? this.timeoutMs : this.heartbeatMs;
+    this.schedule(delay, () => {
+      this.probe();
+    });
+  }
+
+  private probe(): void {
+    const socket = this.socket;
+    if (socket?.readyState !== WebSocket.OPEN || this.pingId !== undefined) {
+      return;
+    }
+    const id = this.commandId();
+    this.pingId = id;
+    this.schedule(this.timeoutMs, () => {
+      if (this.pingId === id) {
+        this.onSocketLost(socket);
       }
-    }, scale);
-    const settle = (): void => {
-      clearTimeout(timeout);
-    };
-    void answer.then(settle, settle);
-  }
-
-  private get timeoutMs(): number {
-    return this.options.timeoutMs ?? TIMEOUT_MS;
-  }
-
-  private timer(fire: () => void, scale = 1): ReturnType<typeof setTimeout> {
-    const timeout = setTimeout(fire, this.timeoutMs * scale);
-    (timeout as { unref?: () => void }).unref?.();
-    return timeout;
+    });
+    void this.send({ type: "ping", id }).catch(() => undefined);
   }
 
   private sendAttach(): Promise<ResponseEvent> {
@@ -286,58 +293,68 @@ export class WsClient {
     });
   }
 
-  /** The one way a socket ends, and the only place a retry is scheduled. A socket already replaced is just closed. */
-  private drop(socket: WebSocket): void {
-    socket.close();
-    if (this.socket !== socket) {
-      return;
-    }
+  private teardownSocket(error: Error): void {
+    this.clearTimer();
+    const socket = this.socket;
+    const abort = this.abortDial;
     this.socket = undefined;
-    this.rejectPending(new Error("socket closed"));
-    this.setStatus("reconnecting");
-    this.scheduleRetry();
-  }
-
-  private cancelRetry(): void {
-    if (this.retry !== undefined) {
-      clearTimeout(this.retry);
-      this.retry = undefined;
+    this.abortDial = undefined;
+    this.pingId = undefined;
+    socket?.close();
+    abort?.(error);
+    const waiters = [...this.pending.values()];
+    this.pending.clear();
+    for (const waiter of waiters) {
+      waiter.reject(error);
     }
   }
 
-  private scheduleRetry(): void {
-    if (this.retry !== undefined) {
+  private onSocketLost(socket: WebSocket): void {
+    if (this.socket !== socket) {
+      socket.close();
       return;
     }
-    this.retrying = true;
-    // Paces dials, not failures: a dial that already timed out is followed at once.
-    const since = Date.now() - this.dialedAt;
-    this.retry = setTimeout(
-      () => {
-        this.retry = undefined;
-        void this.reconnect();
-      },
-      Math.max(0, (this.options.retryMs ?? RETRY_MS) - since)
-    );
-    (this.retry as { unref?: () => void }).unref?.();
+    this.teardownSocket(new Error("socket closed"));
+    if (!this.active) {
+      this.setStatus("closed");
+      return;
+    }
+    this.setStatus("reconnecting");
+    const wait = Math.max(0, this.retryMs - (Date.now() - this.dialedAt));
+    this.schedule(wait, () => {
+      void this.reconnect();
+    });
+  }
+
+  private redial(): void {
+    this.teardownSocket(new Error("socket closed"));
+    this.setStatus("reconnecting");
+    void this.reconnect();
   }
 
   private async reconnect(): Promise<void> {
-    if (this.disposed) {
+    if (!this.active) {
       return;
     }
     let response: ResponseEvent;
+    let attachTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       await this.openSocket();
-      const attach = this.sendAttach();
-      // The server may be opening the session cold, so this waits as long as the slowest dial.
-      if (this.socket !== undefined) {
-        this.expect(this.socket, attach, 4);
+      const socket = this.socket;
+      if (socket === undefined) {
+        return;
       }
+      const attach = this.sendAttach();
+      attachTimer = unref(
+        setTimeout(() => {
+          this.onSocketLost(socket);
+        }, this.timeoutMs * 4)
+      );
       response = await attach;
     } catch {
-      // Whatever failed went through `drop`, which scheduled the retry.
       return;
+    } finally {
+      clearTimeout(attachTimer);
     }
     if (!response.success) {
       this.options.onRefused?.(response);
@@ -351,18 +368,21 @@ export class WsClient {
     } catch {
       return;
     }
-    // Dispatched synchronously so the resume renders in one pass.
     if (frame.type === "replay") {
       for (const event of frame.events) {
         this.dispatch(event);
       }
-      return;
+    } else {
+      this.dispatch(frame);
     }
-    this.dispatch(frame);
+    this.armHeartbeat();
   }
 
   private dispatch(event: ServerEvent): void {
     if (event.type === "response") {
+      if (event.id === this.pingId) {
+        this.pingId = undefined;
+      }
       const waiter = this.pending.get(event.id);
       this.pending.delete(event.id);
       waiter?.resolve(event);
@@ -378,21 +398,12 @@ export class WsClient {
       return;
     }
     if (isDurableEvent(event)) {
-      // Belt and braces: the server already filters on `fromSeq`.
       if (event.seq <= this.cursor) {
         return;
       }
       this.cursor = event.seq;
     }
     this.options.onEvent(event);
-  }
-
-  private rejectPending(error: Error): void {
-    const waiters = [...this.pending.values()];
-    this.pending.clear();
-    for (const waiter of waiters) {
-      waiter.reject(error);
-    }
   }
 
   private setStatus(status: ConnectionStatus): void {
