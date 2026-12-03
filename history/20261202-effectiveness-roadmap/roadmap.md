@@ -103,3 +103,15 @@ When revisiting, bring data and answer in order:
    rule-count reduction (fewer rules, better compliance) — but ONLY with
    evidence of which rules never fired. Lever 2 is context-conditional
    loading. Lever 3 (language compression) is exhausted — do not retry.
+
+## Watch items during observation (2026-12-02)
+
+- **`⋯N queued` badge semantics**: pi delivers steer-behavior messages at the
+  next tool boundary (early), but the badge clears only at agent_end — so it
+  can say "queued" after the message was already consumed. Watch whether this
+  misleads in practice. If yes: either tie the count to pi's queue_update
+  truth (steering+followUp arrays) or accept it as "pi still owes you work"
+  rather than literal queue depth.
+- UX inventory verified saturated 2026-12-02: every gap is either shipped,
+  pi-core territory, or not worth building. Future UX work should be
+  friction-driven from real usage, not brainstormed.
