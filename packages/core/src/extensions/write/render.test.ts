@@ -1,5 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { beforeAll, describe, expect, test } from "bun:test";
+import {
+  initTheme,
+  type Theme,
+  type ThemeColor,
+} from "@earendil-works/pi-coding-agent";
 import { DiffLines, type ToolDiff } from "../../shared/DiffLines";
 import { DiffRenderer } from "../../shared/DiffRenderer";
 import { AnsiPainter } from "../../view/AnsiPainter";
@@ -49,6 +53,11 @@ function paintBody(
     theme
   );
 }
+
+// Syntax highlighting reads pi's global theme, not the stub passed to the painter.
+beforeAll(() => {
+  initTheme("dark", false);
+});
 
 describe("writeView title", () => {
   test("placeholder while the path has not streamed in", () => {

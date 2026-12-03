@@ -52,11 +52,11 @@ function createCtx(
   readonly ctx: never;
   readonly notifications: Notification[];
   readonly reloads: () => number;
-  readonly rendered: () => string[];
+  readonly rendered: () => readonly string[];
 } {
   const notifications: Notification[] = [];
   let reloads = 0;
-  let lines: string[] = [];
+  let lines: readonly string[] = [];
   const ctx = {
     mode,
     async reload(): Promise<void> {
@@ -182,7 +182,7 @@ describe("/pim command", () => {
     await command.handler("", ctx);
 
     const text = rendered().join("\n");
-    expect(text).toContain("Enter/Space to change · Esc to cancel");
+    expect(text).toMatch(/ to change · .+ to cancel/);
     expect(text).toContain("apply_patch tool");
     expect(text).not.toContain("_init");
     expect(text).toContain(

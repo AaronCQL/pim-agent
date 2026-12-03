@@ -18,7 +18,7 @@ import {
   type ExtensionError,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { unlink } from "node:fs/promises";
+import { mkdir, unlink } from "node:fs/promises";
 
 import {
   CoreExtensions,
@@ -875,6 +875,8 @@ export class SessionHost {
     const sessionManager = sessionPath
       ? SessionManager.open(sessionPath, undefined, cwd)
       : SessionManager.create(cwd);
+    // pi makes the folder on the first write; the session file's watch needs it now.
+    await mkdir(sessionManager.getSessionDir(), { recursive: true });
     const settingsManager = this.deps.settingsManagerFor(cwd);
     const promptRef = { wrapped };
     const loader = new DefaultResourceLoader({

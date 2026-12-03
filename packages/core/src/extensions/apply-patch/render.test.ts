@@ -1,5 +1,9 @@
-import { describe, expect, test } from "bun:test";
-import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { beforeAll, describe, expect, test } from "bun:test";
+import {
+  initTheme,
+  type Theme,
+  type ThemeColor,
+} from "@earendil-works/pi-coding-agent";
 import { DiffLines, type ToolDiff } from "../../shared/DiffLines";
 import { AnsiPainter } from "../../view/AnsiPainter";
 import type { ApplyEntry } from "./executor";
@@ -75,6 +79,11 @@ function paintBody(entries: readonly ApplyEntry[]): string {
 }
 
 const patchText = "*** Begin Patch\n*** Update File: a.txt\n@@\n-x\n+y";
+
+// Syntax highlighting reads pi's global theme, not the stub passed to the painter.
+beforeAll(() => {
+  initTheme("dark", false);
+});
 
 describe("applyPatchView in flight", () => {
   test("titles the row from the first path in the raw patch text", () => {
