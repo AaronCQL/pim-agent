@@ -9,6 +9,14 @@ import { withBoundedOverlay } from "./bounded-overlay";
 // vendor stays a version bump on the pinned dependency.
 const UPSTREAM_SPEC = "@juicesharp/rpiv-ask-user-question";
 
+// Must stay a top-level await. Under Bun, pi's jiti tries a native import
+// first, and the vendor peers `typebox` and `@earendil-works/pi-tui`, which
+// pi's managed installs omit (--legacy-peer-deps / --omit=peer). Failing at
+// module load lets jiti fall back to its transform path, where pi's
+// host-module aliases resolve those peers; inside the factory the native
+// failure would surface as a hard load error instead.
+const { default: loader } = await import(UPSTREAM_SPEC as string);
+
 // Emitted by the upstream tool while its questionnaire overlay is awaiting
 // input (and cleared with active:false in finally).
 const ASK_USER_BLOCKED_EVENT = "rpiv:ask-user:blocked";
@@ -39,7 +47,6 @@ function interceptToolRegistration(pi: ExtensionAPI): ExtensionAPI {
 }
 
 export default async function (pi: ExtensionAPI): Promise<void> {
-  const { default: loader } = await import(UPSTREAM_SPEC as string);
   loader(interceptToolRegistration(pi));
 
   pi.events.on(ASK_USER_BLOCKED_EVENT, (data) => {
