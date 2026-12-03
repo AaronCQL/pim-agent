@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.20.0
+
+### Features
+
+- Subagents: pick a backup model in the model modal. A subagent run that ends in an error continues the same child session on the backup, keeping the work already done (988effd)
+- Web: transcripts load lazily, latest page first. Attaching replays only the newest page and older pages load as you scroll up, so long sessions open much faster (646d541)
+
+### Bug Fixes
+
+- Model, effort and subagent choices made mid-turn now show in the model modal at once instead of after the turn ends (988effd)
+- Web: detect dead connections with a `ping` heartbeat, and redial at once when the page resumes, regains focus or comes back online after a long silence; timed-out dials no longer wait longer on each miss (1af953a)
+
 ## v0.19.2
 
 ### Improvements
