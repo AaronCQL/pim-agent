@@ -22,6 +22,13 @@ export type BashSpawnDetails = Identity &
     readonly owner: ProcOwner;
     readonly sessionId: string;
   };
+/** What a `bash_result` row shows; `output` and `durationMs` only when the command ran to an outcome. */
+export type BashResultDetails = Identity & {
+  readonly state: BashJobState;
+  readonly durationMs?: number;
+  /** The body a foreground call shows; `content` adds the model's header and log paths. */
+  readonly output?: string;
+};
 export type BashJobState =
   | "done"
   | "failed"
@@ -58,7 +65,7 @@ function message(
   job: Identity,
   state: BashJobState,
   text: string,
-  details?: BashDetails
+  details?: BashDetails & { readonly output: string }
 ): JobResultMessage {
   return {
     customType: JobMessageKinds.BASH_RESULT,
@@ -126,7 +133,7 @@ function of(
         job,
         state,
         formatResult(result, timeoutMs, { showLogs: true }),
-        detailsOf(result)
+        { ...detailsOf(result), output: formatResult(result, timeoutMs) }
       );
     },
   };
@@ -135,7 +142,7 @@ function of(
 function resultDetails(message: {
   readonly customType: string;
   readonly details?: unknown;
-}): (Identity & { readonly state: BashJobState }) | undefined {
+}): BashResultDetails | undefined {
   if (message.customType !== JobMessageKinds.BASH_RESULT) {
     return undefined;
   }
@@ -154,6 +161,12 @@ function resultDetails(message: {
         handle: details["handle"],
         command: details["command"],
         state,
+        ...(typeof details["durationMs"] === "number"
+          ? { durationMs: details["durationMs"] }
+          : {}),
+        ...(typeof details["output"] === "string"
+          ? { output: details["output"] }
+          : {}),
       }
     : undefined;
 }

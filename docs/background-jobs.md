@@ -26,4 +26,6 @@ Bash and subagents use the same `Jobs` registry. Handles tell the model what it 
 
 If a local owner is gone, reconciliation records an interrupted result pointing at the logs. This is not proof the command died; recovery never signals an old PGID. A fork keeps copied transcript entries but does not claim the source session's in-flight jobs.
 
-TUI and web show the command, elapsed time since launch and latest output line, with at most one tail refresh per second per session. Bash has no watch modal. Telegram lists the command and elapsed time, without a live tail, and sends a bounded reply for each completion in the chat thread.
+In the transcript, a bash job's rows read like a subagent's: `B1 ⬝ started ⬝ <command>`, then `B1 ⬝ <state unless done> ⬝ <run time> ⬝ <command>`, the command shortened to one line; the label is coloured only for failure (red) or a stop (amber), since blue marks subagents. Expanded, the started row shows the full command (only if shortened) and the result row the body a foreground call shows (exit code, then each stream), recorded as `output` in the result's details. PGID, log paths and the model's guidance stay in the model's text.
+
+The TUI and web jobs dock shows the command, elapsed time since launch and latest output line, with at most one tail refresh per second per session. Bash has no watch modal. Telegram lists the command and elapsed time, without a live tail, and sends a bounded reply for each completion in the chat thread.

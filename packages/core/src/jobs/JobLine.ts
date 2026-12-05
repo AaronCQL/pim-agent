@@ -1,5 +1,5 @@
 import { Format, type ContextFill } from "../shared/Format";
-import type { Span, Tone } from "../view/ViewBlock";
+import type { Span, Tone, ViewBlock } from "../view/ViewBlock";
 import type { JobKind } from "./JobMessageKinds";
 import type { JobUsage } from "./JobWorker";
 import type { JobView } from "./Jobs";
@@ -107,6 +107,20 @@ function parts(job: JobView, now: number): JobLineParts {
   };
 }
 
+/** A job row's title: spans joined by a muted `SEPARATOR`, as one line. */
+function row(spans: readonly Span[]): readonly ViewBlock[] {
+  return spans.length === 0
+    ? []
+    : [
+        {
+          kind: "spans",
+          spans: spans.flatMap((span, index): readonly Span[] =>
+            index === 0 ? [span] : [{ text: SEPARATOR, tone: "muted" }, span]
+          ),
+        },
+      ];
+}
+
 /** The model's line for a running job. */
 function text(job: JobView, now: number): string {
   return [
@@ -119,6 +133,8 @@ function text(job: JobView, now: number): string {
 
 export const JobLine = {
   SEPARATOR,
+  oneLine,
+  row,
   share,
   fill,
   tone,

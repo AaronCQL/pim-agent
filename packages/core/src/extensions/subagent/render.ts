@@ -16,8 +16,6 @@ import type { JobState } from "./JobState";
 import { SubagentNotice, type SubagentNoticeDetails } from "./SubagentNotice";
 import type { SubagentResultMessage } from "./SubagentResult";
 
-const SEPARATOR: Span = { text: JobLine.SEPARATOR, tone: "muted" };
-
 type SubagentViewInput = ToolViewInput<
   typeof subagentSchema,
   SubagentToolDetails
@@ -73,7 +71,7 @@ export function subagentResultView(
   return {
     ...run,
     labelTone: STATE_TONES[details.state],
-    title: line([
+    title: JobLine.row([
       { text: details.handle },
       ...(details.state === "done"
         ? []
@@ -90,7 +88,7 @@ export function subagentNoticeView(details: SubagentNoticeDetails): ToolView {
     label: "Subagent",
     icon: "robot",
     labelTone: "accent",
-    title: line([
+    title: JobLine.row([
       { text: details.handle },
       {
         text: SubagentNotice.line(details),
@@ -108,7 +106,7 @@ export function formatCallTitle(prompt: string | undefined): string {
 export function formatTopLine(details: SubagentDetails): string {
   return usageSpans(details, details.stopReason === undefined)
     .map((span) => span.text)
-    .join(SEPARATOR.text);
+    .join(JobLine.SEPARATOR);
 }
 
 function resultNotice({
@@ -140,7 +138,7 @@ function runView({ prompt, result, isPartial }: RunViewInput): ToolView {
     label: "Subagent",
     icon: "robot",
     labelTone: labelTone(result, isPartial),
-    title: line(
+    title: JobLine.row(
       result?.details === undefined ? [] : usageSpans(result.details, isPartial)
     ),
     body: bodyBlocks(prompt, result),
@@ -152,7 +150,10 @@ function spawnedView(details: SpawnDetails): ToolView {
     label: "Subagent",
     icon: "robot",
     labelTone: "accent",
-    title: line([{ text: details.handle }, { text: "started", tone: "muted" }]),
+    title: JobLine.row([
+      { text: details.handle },
+      { text: "started", tone: "muted" },
+    ]),
     body: echo(details.prompt),
   };
 }
@@ -169,7 +170,7 @@ function actionView(
     label: "Subagent",
     icon: "robot",
     labelTone: isPartial || result === undefined ? "warning" : "accent",
-    title: line([
+    title: JobLine.row([
       ...(call.id === undefined ? [] : [{ text: call.id }]),
       { text: action },
     ]),
@@ -213,20 +214,6 @@ function labelTone(
     return "warning";
   }
   return result.details === undefined ? "error" : "accent";
-}
-
-/** Spans joined by `SEPARATOR`, as one line. */
-function line(spans: readonly Span[]): readonly ViewBlock[] {
-  return spans.length === 0
-    ? []
-    : [
-        {
-          kind: "spans",
-          spans: spans.flatMap((span, index): readonly Span[] =>
-            index === 0 ? [span] : [SEPARATOR, span]
-          ),
-        },
-      ];
 }
 
 function usageSpans(

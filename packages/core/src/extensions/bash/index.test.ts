@@ -603,7 +603,7 @@ test.each([
         await jobs!.stopEverything();
         expect(
           jobs!.due(SESSION, () => "due")[0]?.message.details
-        ).toMatchObject({ state: "timed out" });
+        ).toMatchObject({ state: "timed out", output: expect.any(String) });
       } else {
         expect(jobs?.count(SESSION, "bash") ?? 0).toBe(0);
         advance(deadline);
