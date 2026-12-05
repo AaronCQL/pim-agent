@@ -5,8 +5,10 @@ import { StreamCapture } from "./capture";
 import { isErrorResult } from "./format";
 import { normaliseStdoutImage } from "./image";
 import { MemoryCap } from "./MemoryCap";
+import { RollingTail, type TailStream } from "./RollingTail";
 import {
   type BashCommandResult,
+  type BashLiveDetails,
   type CapturedStream,
   DRAIN_GRACE_MS,
   KILL_GRACE_MS,
@@ -15,6 +17,9 @@ import {
 type Reader = ReadableStreamDefaultReader<Uint8Array>;
 
 const activePids = new Set<number>();
+
+const LIVE_INTERVAL_MS = 500;
+const LIVE_IDLE_TICK_MS = 5000;
 
 const COMMAND_VAR = "PIM_BASH_COMMAND";
 // The command goes via env, not argv, so `pkill -f <target>` inside it can't match this shell.
@@ -28,7 +33,12 @@ export function killAllActiveBashGroups(sig: NodeJS.Signals = "SIGTERM"): void {
   activePids.clear();
 }
 
-async function drain(reader: Reader | null, cap: StreamCapture): Promise<void> {
+async function drain(
+  reader: Reader | null,
+  cap: StreamCapture,
+  stream: TailStream,
+  tail: RollingTail | undefined
+): Promise<void> {
   if (!reader) {
     return;
   }
@@ -40,6 +50,7 @@ async function drain(reader: Reader | null, cap: StreamCapture): Promise<void> {
       }
       if (value) {
         cap.push(value);
+        tail?.push(stream, value);
       }
     }
   } catch {
@@ -88,11 +99,52 @@ function getReader(
   return stream ? stream.getReader() : null;
 }
 
+function startLiveUpdates(
+  tail: RollingTail,
+  stdout: StreamCapture,
+  onLive: (details: BashLiveDetails) => void,
+  timeoutMs: number
+): () => void {
+  const startedAt = performance.now();
+  const deadline = startedAt + timeoutMs;
+  let stopped = false;
+  let previous: readonly string[] = [];
+  let lastSentMs = 0;
+  const timer = setInterval(() => {
+    const now = performance.now();
+    if (stopped || now >= deadline) {
+      return;
+    }
+    const elapsedMs = Math.floor(now - startedAt);
+    const showStdout = !Images.couldBeImage(stdout.lead(Images.SNIFF_BYTES));
+    const lines = tail.lines(showStdout);
+    const changed =
+      lines.length !== previous.length ||
+      lines.some((line, i) => line !== previous[i]);
+    if (changed || elapsedMs - lastSentMs >= LIVE_IDLE_TICK_MS) {
+      previous = lines;
+      lastSentMs = elapsedMs;
+      try {
+        onLive({ live: { lines, elapsedMs } });
+      } catch (error) {
+        stop();
+        console.warn("[bash] live update failed:", error);
+      }
+    }
+  }, LIVE_INTERVAL_MS);
+  function stop(): void {
+    stopped = true;
+    clearInterval(timer);
+  }
+  return stop;
+}
+
 export async function runBashCommand(
   command: string,
   timeoutMs: number,
   signal: AbortSignal | undefined,
-  cwd: string
+  cwd: string,
+  onLive?: (details: BashLiveDetails) => void
 ): Promise<BashCommandResult> {
   const startedAt = Date.now();
   const stdoutCap = new StreamCapture();
@@ -129,18 +181,36 @@ export async function runBashCommand(
     proc.stderr as unknown as ReadableStream<Uint8Array>
   );
 
+  const tail = onLive === undefined ? undefined : new RollingTail();
   // Not awaited: a backgrounded child can hold the pipes open after bash exits.
-  const stdoutDrain = drain(stdoutReader, stdoutCap);
-  const stderrDrain = drain(stderrReader, stderrCap);
+  const stdoutDrain = drain(stdoutReader, stdoutCap, "stdout", tail);
+  const stderrDrain = drain(stderrReader, stderrCap, "stderr", tail);
 
+  const stopLive =
+    tail && onLive
+      ? startLiveUpdates(tail, stdoutCap, onLive, timeoutMs)
+      : undefined;
   let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-  const exitedPromise = proc.exited.then(() => "exited" as const);
+  const exitedPromise = proc.exited.then(
+    () => {
+      stopLive?.();
+      return "exited" as const;
+    },
+    (error: unknown) => {
+      stopLive?.();
+      throw error;
+    }
+  );
   const timeoutPromise = new Promise<"timeout">((resolve) => {
-    timeoutHandle = setTimeout(() => resolve("timeout"), timeoutMs);
+    timeoutHandle = setTimeout(() => {
+      stopLive?.();
+      resolve("timeout");
+    }, timeoutMs);
   });
 
   const abort = Promise.withResolvers<"aborted">();
   const onAbort = () => {
+    stopLive?.();
     aborted = true;
     abort.resolve("aborted");
   };
@@ -189,6 +259,7 @@ export async function runBashCommand(
       Bun.sleep(DRAIN_GRACE_MS),
     ]);
   } finally {
+    stopLive?.();
     if (timeoutHandle) {
       clearTimeout(timeoutHandle);
     }

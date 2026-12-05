@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 import type {
   AgentToolResult,
   ExtensionAPI,
@@ -10,7 +10,9 @@ import { join } from "node:path";
 import { usePimHome } from "../../shared/fixtures/home";
 import { PNG_MAGIC, png } from "../../shared/fixtures/images";
 import registerBash from "./index";
-import type { BashDetails } from "./schema";
+import { MemoryCap } from "./MemoryCap";
+import { runBashCommand } from "./run";
+import type { BashDetails, BashLiveDetails } from "./schema";
 
 const home = usePimHome("pim-bash-index-");
 
@@ -62,6 +64,304 @@ async function fileOf(name: string, bytes: Uint8Array): Promise<string> {
   await writeFile(path, bytes);
   return path;
 }
+
+test("emits bounded snapshots while running and stops at exit before the pipes close", async () => {
+  const nextTurn = setImmediate;
+  const flushIO = () => new Promise<void>((resolve) => nextTurn(resolve));
+  jest.useFakeTimers();
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const advance = (ms: number) => {
+    now += ms;
+    jest.advanceTimersByTime(ms);
+  };
+  const stdout = new TransformStream<Uint8Array>();
+  const writer = stdout.writable.getWriter();
+  const exited = Promise.withResolvers<number>();
+  const proc = {
+    stdout: stdout.readable,
+    exitCode: 0,
+    exited: exited.promise,
+  } as unknown as ReturnType<typeof Bun.spawn>;
+  const scope = spyOn(MemoryCap, "scope").mockResolvedValue(null);
+  const spawn = spyOn(Bun, "spawn").mockReturnValue(proc);
+  try {
+    const updates: AgentToolResult<BashLiveDetails>[] = [];
+    const final = registeredTool().execute(
+      "bash-1",
+      { command: "fake" },
+      undefined,
+      (partial) => updates.push(partial as AgentToolResult<BashLiveDetails>),
+      { cwd: home.path } as ExtensionToolContext
+    );
+    await writer.write(Buffer.from("1\n2\n3\n"));
+    await writer.write(Buffer.from("4\n5\n6\n"));
+    advance(499);
+    expect(updates).toEqual([]);
+    advance(1);
+    expect(updates).toEqual([
+      {
+        content: [],
+        details: { live: { elapsedMs: 500, lines: ["2", "3", "4", "5", "6"] } },
+      },
+    ]);
+    await writer.write(Buffer.from("7\n"));
+    advance(499);
+    expect(updates).toHaveLength(1);
+    advance(1);
+    expect(updates[1]?.details.live).toEqual({
+      elapsedMs: 1000,
+      lines: ["3", "4", "5", "6", "7"],
+    });
+    advance(4500);
+    expect(updates).toHaveLength(2);
+    advance(500);
+    expect(updates[2]?.details.live).toEqual({
+      elapsedMs: 6000,
+      lines: ["3", "4", "5", "6", "7"],
+    });
+
+    exited.resolve(0);
+    await flushIO();
+    await writer.write(Buffer.from("8\n"));
+    advance(500);
+    expect(updates).toHaveLength(3);
+    await writer.close();
+    expect(await final).toEqual({
+      content: [
+        { type: "text", text: "Exit code: 0\nstdout:\n1\n2\n3\n4\n5\n6\n7\n8" },
+      ],
+      details: expect.not.objectContaining({ live: expect.anything() }),
+    });
+  } finally {
+    spawn.mockRestore();
+    scope.mockRestore();
+    clock.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+test("a throwing live update warns once and does not change the final result", async () => {
+  jest.useFakeTimers();
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const stdout = new TransformStream<Uint8Array>();
+  const writer = stdout.writable.getWriter();
+  const exited = Promise.withResolvers<number>();
+  const scope = spyOn(MemoryCap, "scope").mockResolvedValue(null);
+  const spawn = spyOn(Bun, "spawn").mockReturnValue({
+    stdout: stdout.readable,
+    exitCode: 0,
+    exited: exited.promise,
+  } as unknown as ReturnType<typeof Bun.spawn>);
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const failure = new Error("renderer failed");
+  const onUpdate = jest.fn(() => {
+    throw failure;
+  });
+  try {
+    const final = registeredTool().execute(
+      "bash-1",
+      { command: "fake" },
+      undefined,
+      onUpdate,
+      { cwd: home.path } as ExtensionToolContext
+    );
+    await writer.write(Buffer.from("hello\n"));
+    now = 500;
+    jest.advanceTimersByTime(500);
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
+
+    now += 5000;
+    jest.advanceTimersByTime(5000);
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    await writer.close();
+    exited.resolve(0);
+    expect(await final).toMatchObject({
+      content: [{ type: "text", text: "Exit code: 0\nstdout:\nhello" }],
+      details: { exitCode: 0 },
+    });
+  } finally {
+    warn.mockRestore();
+    spawn.mockRestore();
+    scope.mockRestore();
+    clock.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+test.each(["timeout", "abort", "rejection"])(
+  "stops live ticks on %s",
+  async (end) => {
+    jest.useFakeTimers();
+    let now = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    const advance = (ms: number) => {
+      now += ms;
+      jest.advanceTimersByTime(ms);
+    };
+    const stdout = new TransformStream<Uint8Array>();
+    const writer = stdout.writable.getWriter();
+    const exited = Promise.withResolvers<number>();
+    const controller = new AbortController();
+    const proc = {
+      stdout: stdout.readable,
+      exitCode: 0,
+      exited: exited.promise,
+    } as unknown as ReturnType<typeof Bun.spawn>;
+    const scope = spyOn(MemoryCap, "scope").mockResolvedValue(null);
+    const spawn = spyOn(Bun, "spawn").mockReturnValue(proc);
+    try {
+      const updates: BashLiveDetails[] = [];
+      const final = runBashCommand(
+        "fake",
+        end === "timeout" ? 500 : 60_000,
+        controller.signal,
+        home.path,
+        (details) => updates.push(details)
+      );
+      await writer.write(Buffer.from("hello\n"));
+      if (end === "rejection") {
+        const failure = new Error("exit failed");
+        const settled = final.catch((error: unknown) => error);
+        exited.reject(failure);
+        expect(await settled).toBe(failure);
+      } else {
+        advance(499);
+        if (end === "abort") {
+          controller.abort();
+        }
+        advance(1);
+        if (end === "timeout") {
+          expect(jest.getTimerCount()).toBe(0);
+        }
+        expect(updates).toHaveLength(0);
+        await writer.write(Buffer.from("late\n"));
+        advance(500);
+        await writer.close();
+        exited.resolve(0);
+        expect(await final).toMatchObject({
+          timedOut: end === "timeout",
+          aborted: end === "abort",
+          stdout: { text: "hello\nlate\n" },
+        });
+      }
+      advance(1000);
+      expect(updates).toHaveLength(0);
+    } finally {
+      spawn.mockRestore();
+      scope.mockRestore();
+      clock.mockRestore();
+      jest.useRealTimers();
+    }
+  }
+);
+
+test("exit wins when abort follows in a microtask, without signalling the group", async () => {
+  const stdout = new TransformStream<Uint8Array>();
+  const writer = stdout.writable.getWriter();
+  const exited = Promise.withResolvers<number>();
+  const controller = new AbortController();
+  const scope = spyOn(MemoryCap, "scope").mockResolvedValue(null);
+  const spawn = spyOn(Bun, "spawn").mockReturnValue({
+    pid: 12345,
+    stdout: stdout.readable,
+    exitCode: 0,
+    exited: exited.promise,
+  } as unknown as ReturnType<typeof Bun.spawn>);
+  const kill = spyOn(process, "kill").mockReturnValue(true);
+  try {
+    const final = runBashCommand(
+      "fake",
+      60_000,
+      controller.signal,
+      home.path,
+      () => {}
+    );
+    await writer.write(Buffer.from("hello\n"));
+    exited.resolve(0);
+    queueMicrotask(() => controller.abort());
+    await writer.close();
+    expect(await final).toMatchObject({ exitCode: 0, aborted: true });
+    expect(kill).not.toHaveBeenCalled();
+  } finally {
+    kill.mockRestore();
+    spawn.mockRestore();
+    scope.mockRestore();
+  }
+});
+
+test.each([
+  { name: "PNG", prefix: Buffer.from(PNG_MAGIC), sniffed: "image/png" },
+  { name: "JPEG", prefix: Buffer.of(0xff, 0xd8, 0xff), sniffed: "image/jpeg" },
+  { name: "GIF", prefix: Buffer.from("GIF89a"), sniffed: "image/gif" },
+  {
+    name: "WebP",
+    prefix: Buffer.from("RIFF\x24\x00\x00\x00WEBP"),
+    sniffed: "image/webp",
+  },
+  { name: "GIT", prefix: Buffer.from("GIT\n"), sniffed: null },
+])(
+  "filters live stdout by magic bytes at each tick: $name",
+  async ({ prefix, sniffed }) => {
+    jest.useFakeTimers();
+    let now = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    const stdout = new TransformStream<Uint8Array>();
+    const stderr = new TransformStream<Uint8Array>();
+    const out = stdout.writable.getWriter();
+    const err = stderr.writable.getWriter();
+    const exited = Promise.withResolvers<number>();
+    const scope = spyOn(MemoryCap, "scope").mockResolvedValue(null);
+    const spawn = spyOn(Bun, "spawn").mockReturnValue({
+      stdout: stdout.readable,
+      stderr: stderr.readable,
+      exitCode: 1,
+      exited: exited.promise,
+    } as unknown as ReturnType<typeof Bun.spawn>);
+    try {
+      const updates: BashLiveDetails[] = [];
+      const final = runBashCommand(
+        "fake",
+        60_000,
+        undefined,
+        home.path,
+        (details) => updates.push(details)
+      );
+      await out.write(prefix.subarray(0, 2));
+      now = 500;
+      jest.advanceTimersByTime(500);
+      expect(updates).toEqual([]);
+
+      await out.write(prefix.subarray(2));
+      await err.write(Buffer.from("err\n"));
+      now = 1000;
+      jest.advanceTimersByTime(500);
+      expect(updates[0]?.live.lines).toEqual(
+        sniffed ? ["err"] : ["GIT", "err"]
+      );
+
+      if (sniffed) {
+        await out.write(Buffer.from("\nstill hidden\n"));
+        await err.write(Buffer.from("done\n"));
+        now = 1500;
+        jest.advanceTimersByTime(500);
+        expect(updates[1]?.live.lines).toEqual(["err", "done"]);
+      }
+      await Promise.all([out.close(), err.close()]);
+      exited.resolve(1);
+      expect(await final).toMatchObject({ stdoutSniffed: sniffed });
+    } finally {
+      spawn.mockRestore();
+      scope.mockRestore();
+      clock.mockRestore();
+      jest.useRealTimers();
+    }
+  }
+);
 
 describe("bash tool on text", () => {
   test("plain output", async () => {

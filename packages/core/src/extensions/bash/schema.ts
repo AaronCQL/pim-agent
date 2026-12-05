@@ -54,6 +54,13 @@ type BashStreamDetails = {
   readonly path: string | null;
 };
 
+export type BashLiveDetails = {
+  readonly live: {
+    readonly lines: readonly string[];
+    readonly elapsedMs: number;
+  };
+};
+
 export type BashDetails = {
   readonly exitCode: number | null;
   readonly signal: NodeJS.Signals | null;

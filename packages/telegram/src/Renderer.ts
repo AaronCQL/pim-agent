@@ -141,7 +141,7 @@ export class Renderer {
       return;
     }
     if (event.type === "tool_execution_update") {
-      if (this.logsMode === "off") {
+      if (this.logsMode === "off" || event.toolName === "bash") {
         return;
       }
       this.refreshTool(event.toolCallId, event.partialResult, true);

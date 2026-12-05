@@ -12,13 +12,14 @@ import { runBashCommand } from "./run";
 import {
   type BashDetails,
   type BashInput,
+  type BashLiveDetails,
   bashSchema,
   DEFAULT_TIMEOUT_MS,
 } from "./schema";
 
 export default function (pi: ExtensionAPI): void {
   SpillCache.installSweeper();
-  Tools.register<typeof bashSchema, BashDetails>(pi, {
+  Tools.register<typeof bashSchema, BashDetails | BashLiveDetails>(pi, {
     name: "bash",
     label: "bash",
     description:
@@ -31,7 +32,7 @@ export default function (pi: ExtensionAPI): void {
     renderShell: "self",
     effect: { kind: "unbounded" },
     executionMode: "sequential",
-    async execute(_id, params, signal, _onUpdate, ctx) {
+    async execute(_id, params, signal, onUpdate, ctx) {
       const { command, timeoutMs: requestedTimeoutMs } = params as BashInput;
       const timeoutMs = requestedTimeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -39,7 +40,13 @@ export default function (pi: ExtensionAPI): void {
         throw new Error("Command aborted before execution.");
       }
 
-      const result = await runBashCommand(command, timeoutMs, signal, ctx.cwd);
+      const result = await runBashCommand(
+        command,
+        timeoutMs,
+        signal,
+        ctx.cwd,
+        onUpdate && ((details) => onUpdate({ content: [], details }))
+      );
       const text = formatResult(result, timeoutMs);
       if (isErrorResult(result)) {
         throw new Error(text);

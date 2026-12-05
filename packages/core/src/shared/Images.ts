@@ -57,11 +57,31 @@ const SNIFF_BYTES = 12;
 
 const CACHE_PREFIX = "img-";
 
-const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const JPEG = [0xff, 0xd8, 0xff];
-const GIF = [0x47, 0x49, 0x46, 0x38];
-const RIFF = [0x52, 0x49, 0x46, 0x46];
-const WEBP = [0x57, 0x45, 0x42, 0x50];
+const IMAGE_SIGNATURES = [
+  {
+    mime: "image/png",
+    bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  },
+  { mime: "image/jpeg", bytes: [0xff, 0xd8, 0xff] },
+  { mime: "image/gif", bytes: [0x47, 0x49, 0x46, 0x38] },
+  {
+    mime: "image/webp",
+    bytes: [
+      0x52,
+      0x49,
+      0x46,
+      0x46,
+      null,
+      null,
+      null,
+      null,
+      0x57,
+      0x45,
+      0x42,
+      0x50,
+    ],
+  },
+] as const;
 const ZIP = [0x50, 0x4b, 0x03, 0x04];
 const PDF = [0x25, 0x50, 0x44, 0x46, 0x2d];
 const ANMF = [0x41, 0x4e, 0x4d, 0x46];
@@ -79,21 +99,29 @@ function startsWith(
   return signature.every((byte, index) => bytes[offset + index] === byte);
 }
 
+function matchesPrefix(
+  bytes: Uint8Array,
+  signature: readonly (number | null)[]
+): boolean {
+  return signature.every(
+    (byte, i) => byte === null || i >= bytes.length || bytes[i] === byte
+  );
+}
+
 /** By magic bytes, never by extension. */
 function sniff(bytes: Uint8Array): ImageMimeType | null {
-  if (startsWith(bytes, PNG)) {
-    return "image/png";
-  }
-  if (startsWith(bytes, JPEG)) {
-    return "image/jpeg";
-  }
-  if (startsWith(bytes, GIF)) {
-    return "image/gif";
-  }
-  if (startsWith(bytes, RIFF) && startsWith(bytes, WEBP, 8)) {
-    return "image/webp";
-  }
-  return null;
+  return (
+    IMAGE_SIGNATURES.find(
+      (signature) =>
+        bytes.length >= signature.bytes.length &&
+        matchesPrefix(bytes, signature.bytes)
+    )?.mime ?? null
+  );
+}
+
+/** True for a matching signature or a prefix that could still become one. */
+function couldBeImage(prefix: Uint8Array): boolean {
+  return IMAGE_SIGNATURES.some(({ bytes }) => matchesPrefix(prefix, bytes));
 }
 
 function view(bytes: Uint8Array): DataView {
@@ -332,6 +360,7 @@ export const Images = {
   SNIFF_BYTES,
   CACHE_PREFIX,
   sniff,
+  couldBeImage,
   frames,
   isSupported: ImageMime.isSupported,
   canSee,

@@ -6,6 +6,7 @@ import type {
 import type { Api } from "grammy";
 
 import applyPatchExtension from "#core/extensions/apply-patch/index";
+import bashExtension from "#core/extensions/bash/index";
 import editExtension from "#core/extensions/edit/index";
 import readExtension from "#core/extensions/read/index";
 import subagentExtension from "#core/extensions/subagent/index";
@@ -26,6 +27,7 @@ const fakePi = {
 
 for (const extension of [
   applyPatchExtension,
+  bashExtension,
   editExtension,
   readExtension,
   subagentExtension(),
@@ -580,6 +582,40 @@ describe("Telegram Renderer todo status", () => {
     ]);
     expect(api.edited).toEqual([]);
   });
+});
+
+test("bash live updates leave the running status row untouched", async () => {
+  const { api, renderer } = makeRenderer();
+  const args = { command: "make" };
+  renderer.handleEvent(toolStart("bash", args, "bash-1"));
+  await flush(renderer);
+  expect(api.sent.map((msg) => msg.text)).toEqual(["⚡️ <code>make</code> 🟡"]);
+
+  renderer.handleEvent({
+    type: "tool_execution_update",
+    toolCallId: "bash-1",
+    toolName: "bash",
+    args,
+    partialResult: {
+      content: [],
+      details: { live: { elapsedMs: 2000, lines: ["building"] } },
+    },
+  });
+  await flush(renderer);
+  expect(api.edited).toEqual([]);
+
+  renderer.handleEvent({
+    type: "tool_execution_end",
+    toolCallId: "bash-1",
+    toolName: "bash",
+    result: {
+      content: [{ type: "text", text: "Exit code: 0\nstdout:\nbuilt" }],
+      details: { exitCode: 0 },
+    },
+    isError: false,
+  });
+  await renderer.finish("", "ok");
+  expect(api.edited.map((msg) => msg.text)).toEqual(["⚡️ <code>make</code>"]);
 });
 
 describe("Telegram Renderer subagent status", () => {
