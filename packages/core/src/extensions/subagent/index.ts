@@ -52,6 +52,10 @@ const SYNC_DESCRIPTION =
   "Multiple calls in one turn run in parallel. " +
   SHARED;
 
+/** Models wait in place rather than end a turn mid-answer, so say that ending it is how to wait. */
+const WAIT_HINT =
+  "You will be woken with its result. To wait for it, end your turn; your reply continues when it lands. Don't sleep or call status to wait.";
+
 const ASYNC_DESCRIPTION =
   "Run tasks in background subagents, each with a fresh context. " +
   "A spawn returns a handle (j1) at once; its result arrives later as a subagent_result message that wakes you. " +
@@ -254,9 +258,7 @@ export default function (options: SubagentOptions = {}): ExtensionFactory {
           startSubagent(prompt, parent, { ...run, onChange }),
       });
       return {
-        content: text(
-          `Started job ${job.handle}. You will be woken with its result; end your turn if you have nothing else to do.`
-        ),
+        content: text(`Started job ${job.handle}. ${WAIT_HINT}`),
         details: {
           action: "spawn",
           jobId: callId,

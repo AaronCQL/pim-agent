@@ -13,7 +13,7 @@ export type SubagentAction = (typeof SUBAGENT_ACTIONS)[number];
 export const subagentSchema = Type.Object({
   action: StringEnum(SUBAGENT_ACTIONS, {
     description:
-      "spawn: start a task. status: list running jobs, or detail job `id`. stop: stop job `id` and return its result directly. steer: send job `id` a message.",
+      "spawn: start a task. status: list running jobs, or detail job `id`; for checking progress, not for waiting. stop: stop job `id` and return its result directly. steer: send job `id` a message.",
   }),
   prompt: Type.Optional(
     Type.String({
