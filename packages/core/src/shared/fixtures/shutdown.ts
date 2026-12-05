@@ -13,6 +13,8 @@ switch (process.argv[2]) {
       throw new Error("a broken hook");
     });
     Shutdown.onExit(say("last"));
+    Shutdown.onExit(say("kill"), { first: true });
+    Shutdown.onExit(first, { first: true });
     process.exit(3);
     break;
   }

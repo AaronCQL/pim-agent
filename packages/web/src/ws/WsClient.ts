@@ -379,6 +379,10 @@ export class WsClient {
   }
 
   private dispatch(event: ServerEvent): void {
+    const attachScoped = isAttachScoped(event);
+    if (attachScoped === undefined) {
+      return;
+    }
     if (event.type === "response") {
       if (event.id === this.pingId) {
         this.pingId = undefined;
@@ -394,7 +398,7 @@ export class WsClient {
       if (event.start > this.cursor) {
         this.cursor = event.start;
       }
-    } else if (!this.settled && isAttachScoped(event)) {
+    } else if (!this.settled && attachScoped) {
       return;
     }
     if (isDurableEvent(event)) {

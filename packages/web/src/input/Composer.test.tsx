@@ -559,7 +559,7 @@ test("jobs alone offer Stop, words typed over them are a send, and an idle cance
 
   expect(button("Stop")).not.toBeNull();
   expect(
-    host.querySelector("section[aria-label='Background subagents']")
+    host.querySelector("section[aria-label='Background jobs']")
   ).not.toBeNull();
 
   type(input, "what is it doing?");

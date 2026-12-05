@@ -1,12 +1,13 @@
 import { Format, type ContextFill } from "../shared/Format";
 import type { Span, Tone } from "../view/ViewBlock";
+import type { JobKind } from "./JobMessageKinds";
 import type { JobUsage } from "./JobWorker";
 import type { JobView } from "./Jobs";
 
 /** One running job as single-line display parts; every surface paints these. */
 export type JobLineParts = {
   readonly handle: string;
-  /** As `JobLine.usage`. */
+  /** Bash command and latest output, or subagent usage. */
   readonly stats: readonly Span[];
   /** Since the job started, e.g. `2m 5s`. */
   readonly elapsed: string;
@@ -14,7 +15,8 @@ export type JobLineParts = {
 
 export type ContextUsage = Pick<JobUsage, "contextTokens" | "contextWindow">;
 
-const HANDLE = /^j(\d+)$/u;
+const HANDLE = /^(?:j|S|B)(\d+)$/u;
+const HANDLE_PREFIX = { subagent: "S", bash: "B" } as const;
 /** Between a job row's stats, on every surface. */
 const SEPARATOR = " ⬝ ";
 const FILL_TONES = {
@@ -24,7 +26,14 @@ const FILL_TONES = {
 } as const satisfies Record<ContextFill, Tone | undefined>;
 
 /** `j3` → 3; anything else → 0. */
-function handleNumber(handle: string): number {
+function handleNumber(handle: string, kind?: JobKind): number {
+  if (
+    kind !== undefined &&
+    !handle.startsWith(HANDLE_PREFIX[kind]) &&
+    !(kind === "subagent" && handle.startsWith("j"))
+  ) {
+    return 0;
+  }
   return Number(HANDLE.exec(handle)?.[1] ?? 0);
 }
 
@@ -85,7 +94,15 @@ function usage(job: Partial<JobUsage>): readonly Span[] {
 function parts(job: JobView, now: number): JobLineParts {
   return {
     handle: job.handle,
-    stats: usage(job),
+    stats:
+      job.kind === "bash"
+        ? [
+            { text: oneLine(job.title), code: true },
+            ...(job.latestLine
+              ? [{ text: oneLine(job.latestLine), tone: "muted" as const }]
+              : []),
+          ]
+        : usage(job),
     elapsed: Format.formatElapsed(now - job.startedAt),
   };
 }
@@ -110,4 +127,5 @@ export const JobLine = {
   usage,
   text,
   handleNumber,
+  HANDLE_PREFIX,
 };

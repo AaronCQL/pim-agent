@@ -102,7 +102,6 @@ describe("StreamCapture opaque streams", () => {
     expect(snap.truncated).toBe(false);
     expect(snap.text).toBe("");
     expect(snap.totalBytes).toBe(bytes.byteLength);
-    expect(c.full().byteLength).toBe(bytes.byteLength);
   });
 });
 
@@ -122,12 +121,5 @@ describe("StreamCapture.lead", () => {
     const c = new StreamCapture();
     c.push(PNG_MAGIC);
     expect(c.lead(Images.SNIFF_BYTES)).toEqual(PNG_MAGIC);
-  });
-
-  test("still reads once the chunks have been concatenated", () => {
-    const c = new StreamCapture();
-    c.push(pngish(64));
-    c.full();
-    expect(c.lead(4)).toEqual(PNG_MAGIC.subarray(0, 4));
   });
 });

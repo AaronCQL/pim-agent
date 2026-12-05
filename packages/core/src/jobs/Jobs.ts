@@ -1,7 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
 import { Json } from "../shared/Json";
-import { Timers } from "../shared/Timers";
+import { Timers, type Every } from "../shared/Timers";
 import { JobLine } from "./JobLine";
 import {
   JobMessage,
@@ -25,10 +25,11 @@ import type {
 export type JobView = {
   /** The spawning tool call's id. */
   readonly id: string;
-  /** Short name in its session, `j3`. */
+  /** Short name in its session, `S3` or `B3`. */
   readonly handle: string;
   readonly kind: JobKind;
   readonly title: string;
+  readonly latestLine?: string;
   /** Epoch ms. */
   readonly startedAt: number;
 } & Partial<JobUsage>;
@@ -64,6 +65,7 @@ type Job = JobIdentity & {
   readonly worker: Omit<JobWorker<never>, "settled" | "result">;
   readonly settled: PromiseWithResolvers<JobResultMessage>;
   readonly abandon: () => JobResultMessage;
+  latestLine: string | undefined;
   stop: JobStop | undefined;
   result: JobResultMessage | undefined;
 };
@@ -83,10 +85,12 @@ type Parent = {
   readonly pending: Map<string, Pending>;
   readonly listeners: Set<JobsListener>;
   deliverer: JobDeliverer | undefined;
+  stopTailTick: (() => void) | undefined;
 };
 
 export type JobsOptions = {
   readonly now?: () => number;
+  readonly every?: Every;
   /** How long a stop waits for a worker, and shutdown for deliveries; defaults to a few seconds. */
   readonly grace?: () => Promise<void>;
 };
@@ -108,17 +112,23 @@ export class Jobs {
   /** The clock `JobView.startedAt` is read from. */
   public readonly now: () => number;
   private readonly parents = new Map<string, Parent>();
+  private acceptingJobs = true;
+  private readonly every: Every;
   private readonly grace: () => Promise<void>;
   /** Woken whenever a held message leaves. */
   private readonly drainWaiters = new Set<() => void>();
 
   public constructor(options: JobsOptions = {}) {
     this.now = options.now ?? Date.now;
+    this.every = options.every ?? Timers.every;
     this.grace = options.grace ?? Timers.grace;
   }
 
-  /** The highest handle in the parent's recorded spawn results, across all kinds. */
-  public static lastHandle(entries: readonly SessionEntry[]): number {
+  /** The highest handle in the parent's recorded spawn results for this kind, across branches. */
+  public static lastHandle(
+    entries: readonly SessionEntry[],
+    jobKind: JobKind
+  ): number {
     let last = 0;
     for (const entry of entries) {
       if (
@@ -131,7 +141,10 @@ export class Jobs {
       const { toolName, details: value } = entry.message;
       if (
         !JobMessageKinds.kinds.some(
-          (kind) => kind.role === "result" && kind.spawnTool === toolName
+          (kind) =>
+            kind.role === "result" &&
+            kind.kind === jobKind &&
+            kind.spawnTool === toolName
         )
       ) {
         continue;
@@ -142,49 +155,61 @@ export class Jobs {
         typeof details["jobId"] === "string" &&
         typeof details["handle"] === "string"
       ) {
-        last = Math.max(last, JobLine.handleNumber(details["handle"]));
+        last = Math.max(last, JobLine.handleNumber(details["handle"], jobKind));
       }
     }
     return last;
   }
 
+  public get accepting(): boolean {
+    return this.acceptingJobs;
+  }
+
   /** Throws when `spec.callId` is already a job of this parent, or when `start` does. */
   public spawn<T>(parentSessionId: string, spec: JobSpec<T>): JobView {
+    if (!this.acceptingJobs) {
+      throw new Error("The jobs host is shutting down.");
+    }
     if (this.has(parentSessionId, spec.callId)) {
       throw new Error(`job ${spec.callId} already exists`);
     }
     const parent = this.parentFor(parentSessionId);
+    const worker = spec.start(() => this.changed(parentSessionId, spec.callId));
+    const kind = worker.kind;
     const taken = [
       spec.lastHandle,
       ...[...parent.running.values()].map((job) =>
-        JobLine.handleNumber(job.handle)
+        JobLine.handleNumber(job.handle, kind)
       ),
       ...[...parent.pending.values()].map((item) =>
-        JobLine.handleNumber(item.message.details.handle)
+        JobLine.handleNumber(item.message.details.handle, kind)
       ),
     ];
     const identity = {
       jobId: spec.callId,
-      handle: `j${Math.max(...taken) + 1}`,
+      handle: `${JobLine.HANDLE_PREFIX[kind]}${Math.max(...taken) + 1}`,
     };
-    const worker = spec.start(() =>
-      this.changed(parentSessionId, identity.jobId)
-    );
     const finish = (outcome: JobOutcome<T>): JobResultMessage =>
       this.finish(parentSessionId, job, (end) =>
         worker.result(identity, { ...end, outcome })
       );
     const job: Job = {
       ...identity,
-      startedAt: this.now(),
+      startedAt: worker.startedAt ?? this.now(),
       worker,
       settled: Promise.withResolvers(),
+      latestLine: worker.latestLine?.(),
       stop: undefined,
       result: undefined,
       abandon: () =>
         finish({ ok: false, error: new Error("the job did not stop in time") }),
     };
     parent.running.set(job.jobId, job);
+    if (worker.latestLine && !parent.stopTailTick) {
+      parent.stopTailTick = this.every(1000, () =>
+        this.refreshTails(parentSessionId, parent)
+      );
+    }
     void worker.settled.then(
       (result) => finish({ ok: true, result }),
       (error: unknown) => finish({ ok: false, error })
@@ -199,8 +224,14 @@ export class Jobs {
   }
 
   /** How many jobs are running, without building their views. */
-  public count(parentSessionId: string): number {
-    return this.parents.get(parentSessionId)?.running.size ?? 0;
+  public count(parentSessionId: string, kind?: JobKind): number {
+    const running = this.parents.get(parentSessionId)?.running;
+    return kind === undefined
+      ? (running?.size ?? 0)
+      : (running
+          ?.values()
+          .filter((job) => job.worker.kind === kind)
+          .reduce((count) => count + 1, 0) ?? 0);
   }
 
   public hasRunning(parentSessionId: string, kind?: JobKind): boolean {
@@ -298,6 +329,7 @@ export class Jobs {
 
   /** Stops every job and waits, until the grace runs out, for the messages attached parents have due to land. */
   public async stopEverything(): Promise<void> {
+    this.acceptingJobs = false;
     const stopped = Promise.all(
       [...this.parents.keys()].map((id) => this.stopAll(id, { by: "user" }))
     );
@@ -456,6 +488,14 @@ export class Jobs {
     }
     const parent = this.parentFor(parentSessionId);
     parent.running.delete(job.jobId);
+    if (
+      !parent.running
+        .values()
+        .some((job) => job.worker.latestLine !== undefined)
+    ) {
+      parent.stopTailTick?.();
+      parent.stopTailTick = undefined;
+    }
     const result = build({
       stop: job.stop,
       stillRunning: [...parent.running.values()]
@@ -558,6 +598,20 @@ export class Jobs {
     }
   }
 
+  private refreshTails(parentSessionId: string, parent: Parent): void {
+    let changed = false;
+    for (const job of parent.running.values()) {
+      const line = job.worker.latestLine?.();
+      if (line !== job.latestLine) {
+        job.latestLine = line;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.emit(parentSessionId);
+    }
+  }
+
   private emit(parentSessionId: string): void {
     const parent = this.parents.get(parentSessionId);
     if (parent === undefined || parent.listeners.size === 0) {
@@ -565,7 +619,11 @@ export class Jobs {
     }
     const jobs = this.list(parentSessionId);
     for (const listener of parent.listeners) {
-      listener(jobs);
+      try {
+        listener(jobs);
+      } catch (err) {
+        console.warn("[jobs] listener failed:", err);
+      }
     }
   }
 
@@ -585,6 +643,7 @@ export class Jobs {
       kind: job.worker.kind,
       title: job.worker.title,
       startedAt: job.startedAt,
+      ...(job.latestLine === undefined ? {} : { latestLine: job.latestLine }),
       ...job.worker.usage?.(),
     };
   }
@@ -606,6 +665,7 @@ export class Jobs {
         pending: new Map(),
         listeners: new Set(),
         deliverer: undefined,
+        stopTailTick: undefined,
       };
       this.parents.set(parentSessionId, parent);
     }

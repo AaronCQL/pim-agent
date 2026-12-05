@@ -285,6 +285,7 @@ export function resolveUrls<TEvent extends ServerEvent>(
     case "tool_update":
     case "tool_end":
     case "tool_result":
+    case "bash_result":
     case "subagent_result":
       return { ...event, view: resolveViewUrls(event.view, absolute) };
     default:

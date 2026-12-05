@@ -710,7 +710,7 @@ export class WsGateway {
     this.catalogue.watch(this.connections.size > 0);
   }
 
-  /** `movesTree` operations are refused while an agent working in or around the cwd is mid-turn or running subagents. */
+  /** `movesTree` operations are refused while an agent working in or around the cwd is mid-turn or running background jobs. */
   private async runGit<T = never>(
     stream: SessionStream,
     movesTree: boolean,
@@ -750,7 +750,7 @@ export class WsGateway {
     return value === undefined ? outcome : { commit: { sha: value } };
   }
 
-  /** Mid-turn, or running background subagents for any surface in this process. */
+  /** Mid-turn, or running background jobs for any surface in this process. */
   private isWorking(sessionId: string): boolean {
     const host = this.streams.get(sessionId)?.host;
     return (
@@ -776,7 +776,7 @@ export class WsGateway {
     });
   }
 
-  /** `"fix the parser" (mid-turn) is` / `"a" (2 subagents), b8f1… (mid-turn) are`. */
+  /** `"fix the parser" (mid-turn) is` / `"a" (2 background jobs), b8f1… (mid-turn) are`. */
   private async busyText(busy: readonly string[]): Promise<string> {
     const named = await Promise.all(
       busy.map(async (sessionId) => {
@@ -786,7 +786,7 @@ export class WsGateway {
           ...(stream === undefined || stream.host.status === "idle"
             ? []
             : ["mid-turn"]),
-          ...(jobs === 0 ? [] : [Format.count(jobs, "subagent")]),
+          ...(jobs === 0 ? [] : [Format.count(jobs, "background job")]),
         ];
         const title =
           stream &&

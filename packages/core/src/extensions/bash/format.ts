@@ -14,11 +14,22 @@ function stripTrailingNewline(s: string): string {
   return s.endsWith("\n") ? s.slice(0, -1) : s;
 }
 
+const LOST = {
+  removed: "log was removed",
+  unavailable: "log unavailable",
+} as const;
+
 export function formatTruncationAffordance(
   label: string,
   s: CapturedStream
 ): string {
   const base = `[bash tool: ${label} showing first ${STREAM_HEAD_BYTES} bytes + last ${STREAM_TAIL_BYTES} bytes of ${s.totalBytes}`;
+  if (s.lost !== undefined) {
+    return `${base}; ${LOST[s.lost]}.]`;
+  }
+  if (s.incomplete) {
+    return `${base}; full output could not be saved${s.path ? `; partial log: ${s.path}` : ""}.]`;
+  }
   if (s.path) {
     return `${base}; use read with path=${s.path} and start=${s.nextStart} for the rest.]`;
   }
@@ -27,7 +38,8 @@ export function formatTruncationAffordance(
 
 export function formatResult(
   result: BashCommandResult,
-  timeoutMs: number
+  timeoutMs: number,
+  { showLogs = false }: { readonly showLogs?: boolean } = {}
 ): string {
   const lines: string[] = [`Exit code: ${result.exitCode ?? "none"}`];
   if (result.signal !== null) {
@@ -39,15 +51,12 @@ export function formatResult(
     lines.push(`Timed out after ${timeoutMs} ms.`);
   } else if (result.memoryLimitHit !== null) {
     lines.push(
-      `Killed: most likely it exceeded the ${Format.bytes(result.memoryLimitHit)} memory limit for one command. ` +
-        "Retrying it unchanged will fail the same way; reduce its memory use (stream or batch the data, run fewer parallel workers)."
+      `Killed: possibly it exceeded the ${Format.bytes(result.memoryLimitHit)} memory limit for one command. ` +
+        "If it hit the limit, reduce its memory use (stream or batch the data, run fewer parallel workers)."
     );
   }
   for (const label of STREAMS) {
     const stream = result[label];
-    if (stream.totalBytes === 0) {
-      continue;
-    }
     if (label === "stdout" && result.stdoutSniffed !== null) {
       const line = unshownImageLine(
         result,
@@ -57,12 +66,21 @@ export function formatResult(
       if (line !== null) {
         lines.push(line);
       }
-      continue;
+    } else if (stream.totalBytes !== 0) {
+      lines.push(`${label}:`);
+      lines.push(stripTrailingNewline(stream.text));
     }
-    lines.push(`${label}:`);
-    lines.push(stripTrailingNewline(stream.text));
     if (stream.truncated) {
       lines.push(formatTruncationAffordance(label, stream));
+    } else if (stream.lost !== undefined) {
+      lines.push(`[bash tool: ${label} ${LOST[stream.lost]}.]`);
+    } else if (stream.incomplete) {
+      lines.push(
+        `[bash tool: ${label} log incomplete${stream.path ? `; partial log: ${stream.path}` : ""}.]`
+      );
+    }
+    if (showLogs && stream.lost === undefined) {
+      lines.push(`${label} log: ${stream.path ?? "unavailable"}`);
     }
   }
   return lines.join("\n");

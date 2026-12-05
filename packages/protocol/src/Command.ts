@@ -196,7 +196,7 @@ export type Command =
       readonly sessionId: string;
       readonly path: string;
     }
-  /** Refused while any session in the same cwd is mid-turn or running subagents. */
+  /** Refused while any session in the same cwd is mid-turn or running background jobs. */
   | {
       readonly id: string;
       readonly type: "checkout";
@@ -241,7 +241,7 @@ export type Command =
       readonly type: "unwatch_subagent";
       readonly callId: string;
     }
-  /** Update and restart; refused while any session is mid-turn or running subagents, unless `force`. */
+  /** Update and restart; refused while any session is mid-turn or running background jobs, unless `force`. */
   | { readonly id: string; readonly type: "reload"; readonly force?: boolean }
   /** Answers a `ui_request`; refused once it is settled. */
   | {

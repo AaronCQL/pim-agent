@@ -8,6 +8,7 @@ import type {
 import { JobMessage } from "./JobMessage";
 import type { JobKind } from "./JobMessageKinds";
 import type { Jobs } from "./Jobs";
+import { LongCache } from "./LongCache";
 
 type ParentSession = ExtensionContext["sessionManager"];
 
@@ -51,6 +52,13 @@ function extension(
   reconcilers: readonly JobReconciler[]
 ): ExtensionFactory {
   return (pi) => {
+    pi.on("before_provider_request", (event, ctx) =>
+      ctx.model !== undefined &&
+      LongCache.supports(ctx.model) &&
+      jobs.hasRunning(ctx.sessionManager.getSessionId())
+        ? LongCache.extend(event.payload)
+        : undefined
+    );
     let reconciling = Promise.resolve();
     const reconcile = (session: ParentSession): Promise<void> => {
       reconciling = reconciling.then(async () => {

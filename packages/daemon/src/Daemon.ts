@@ -52,14 +52,14 @@ export class Daemon {
     return this.running;
   }
 
-  /** Stops background subagents before any surface disposes the sessions they report to. */
+  /** Stops background jobs before any surface disposes the sessions they report to. */
   public async stop(): Promise<void> {
     const live = [...this.live];
     this.live.clear();
     try {
       await this.jobs.stopEverything();
     } catch (err) {
-      console.error("[daemon] stopping background subagents failed:", err);
+      console.error("[daemon] stopping background jobs failed:", err);
     }
     await Promise.all(
       live.map(async ([name, handle]) => {

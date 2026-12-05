@@ -355,7 +355,7 @@ test("a running job reaches every client, and its result lands as its own row an
   const mark = await spawnAndSettle(probe);
 
   expect(lastState(probe)).toMatchObject({ status: "idle", repoBusy: true });
-  expect(spawnRow(probe)?.child).toEqual({ jobId: CALL_ID, handle: "j1" });
+  expect(spawnRow(probe)?.child).toEqual({ jobId: CALL_ID, handle: "S1" });
   expect(activity(probe)).toMatchObject({ status: "idle", jobs: 1 });
   expect(await probe.listSessions()).toEqual([
     expect.objectContaining({ sessionId: probe.sessionId, jobs: 1 }),
@@ -365,11 +365,11 @@ test("a running job reaches every client, and its result lands as its own row an
   expect(jobsIn(handed!)).toEqual([
     expect.objectContaining({
       id: CALL_ID,
-      handle: "j1",
+      handle: "S1",
       title: TASK,
     }),
   ]);
-  expect(spawnRow(late)?.child).toEqual({ jobId: CALL_ID, handle: "j1" });
+  expect(spawnRow(late)?.child).toEqual({ jobId: CALL_ID, handle: "S1" });
 
   childAnswer.open();
   const landed = await result(probe, mark);
@@ -379,7 +379,7 @@ test("a running job reaches every client, and its result lands as its own row an
   );
   await idle(probe, probe.events.indexOf(landed));
 
-  expect(landed).toMatchObject({ state: "done", handle: "j1" });
+  expect(landed).toMatchObject({ state: "done", handle: "S1" });
   expect(JSON.stringify(landed.view)).toContain(CHILD_ANSWER);
   expect(
     jobsIn(probe.events.findLast((event) => event.type === "jobs")!)
@@ -501,11 +501,11 @@ test("refuses to reload or move the tree out from under a running job, naming it
 
   expect(refused.success).toBe(false);
   expect(refused.error).toContain(
-    '"delegate the audit" (1 subagent) is working'
+    '"delegate the audit" (1 background job) is working'
   );
   expect(updates).toBe(0);
   expect(checkout.error).toBe(
-    `"delegate the audit" (1 subagent) is working in ${tmp}; wait for it to finish`
+    `"delegate the audit" (1 background job) is working in ${tmp}; wait for it to finish`
   );
 });
 
@@ -516,7 +516,7 @@ test("names a working session by its sidebar title, cut between characters", asy
 
   const refused = await probe.send({ type: "reload" });
 
-  expect(refused.error).toStartWith(`"${ask}" (1 subagent) is working`);
+  expect(refused.error).toStartWith(`"${ask}" (1 background job) is working`);
 });
 
 test("refuses to reload while a session served elsewhere in the process runs a job", async () => {
@@ -537,7 +537,9 @@ test("refuses to reload while a session served elsewhere in the process runs a j
 
   const refused = await probe.send({ type: "reload" });
 
-  expect(refused.error).toStartWith(`${elsewhere} (1 subagent) is working`);
+  expect(refused.error).toStartWith(
+    `${elsewhere} (1 background job) is working`
+  );
   expect(updates).toBe(0);
 });
 

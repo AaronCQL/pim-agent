@@ -1,4 +1,4 @@
-import type { Api } from "grammy";
+import type { Api, Context, Filter } from "grammy";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,8 +27,10 @@ import {
 import { AgentRuntime } from "#core/session/AgentRuntime";
 import { EventLog } from "#core/session/EventLog";
 import { until } from "#core/shared/fixtures/wait";
+import { Commands } from "./Commands";
 import type { TelegramConfig } from "./Config";
 import { Session } from "./Session";
+import type { SessionRegistry } from "./SessionRegistry";
 import { TaskScheduler } from "./TaskScheduler";
 import { Turn } from "./Turn";
 
@@ -228,6 +230,10 @@ describe("background jobs", () => {
       return { message_id: this.sent.length };
     }
 
+    public async sendMessage(_chatId: number, text: string): Promise<void> {
+      this.sent.push(text);
+    }
+
     public async editMessageText(
       _chatId: number,
       _messageId: number,
@@ -296,7 +302,7 @@ describe("background jobs", () => {
     const { api, session, spawn } = await chatSession();
     const child = await spawn("call-1");
     await until(() => api.sent.length === 2, "the jobs message");
-    expect(api.sent[1]).toStartWith("🤖 <b>1 job running</b><br>• <b>j1</b>: ");
+    expect(api.sent[1]).toStartWith("🤖 <b>1 job running</b><br>• <b>S1</b>: ");
     expect(session.pinned).toBe(true);
 
     child.finish("found three bugs");
@@ -304,7 +310,7 @@ describe("background jobs", () => {
 
     expect(prompts[1]).toContain("found three bugs");
     expect(api.sent.slice(2)).toEqual([
-      "🤖 j1 ⬝ 1 turn ⬝ $0.00",
+      "🤖 S1 ⬝ 1 turn ⬝ $0.00",
       "<p>reply 2</p>",
     ]);
     await until(
@@ -323,7 +329,7 @@ describe("background jobs", () => {
     await until(() => api.sent.includes("<p>reply 2</p>"), "the woken reply");
 
     expect(prompts[1]).toContain(
-      "[subagent job j1 at 45% context, still running]"
+      "[subagent job S1 at 45% context, still running]"
     );
     expect(jobs.hasRunning(sessionId)).toBe(true);
     expect(await results()).toEqual([]);
@@ -347,9 +353,58 @@ describe("background jobs", () => {
 
     expect(prompts[2]).toContain("found three bugs");
     expect(api.sent.slice(2)).toEqual([
-      "🤖 j1 ⬝ 1 turn ⬝ $0.00",
+      "🤖 S1 ⬝ 1 turn ⬝ $0.00",
       "<p>reply 3</p>",
     ]);
+  });
+
+  test("several bash jobs finishing together each get one reply in the chat", async () => {
+    const { api, sessionId } = await chatSession();
+    const completions = [1, 2, 3].map((n) => {
+      const done = Promise.withResolvers<string>();
+      jobs.spawn(sessionId, {
+        callId: `bash-${n}`,
+        lastHandle: 0,
+        start: () => ({
+          kind: "bash",
+          title: `build <${n}>`,
+          latestLine: () => "hidden tail",
+          settled: done.promise,
+          stop: () => done.resolve("stopped"),
+          detail: () => "",
+          result: (identity, { outcome }) => ({
+            customType: "bash_result",
+            display: true,
+            content: `[bash job ${identity.handle} done]\n${outcome.ok ? outcome.result : "failed"}`,
+            details: { ...identity, command: `build <${n}>`, state: "done" },
+          }),
+        }),
+      });
+      return done;
+    });
+    await until(
+      () => api.sent.some((text) => text.includes("build &lt;1&gt;")),
+      "the jobs message"
+    );
+    expect(api.sent.join("\n")).not.toContain("hidden tail");
+    completions.forEach((done, i) => done.resolve(`output <${i + 1}>`));
+    await until(
+      () =>
+        api.sent.filter((text) => text.startsWith("<pre>[bash job ")).length ===
+          3 && !jobs.hasPending(sessionId),
+      "all three result replies to land"
+    );
+    expect(
+      api.sent.filter((text) => text.startsWith("<pre>[bash job ")).sort()
+    ).toEqual(
+      [1, 2, 3].map(
+        (n) => `<pre>[bash job B${n} done]\noutput &lt;${n}&gt;</pre>`
+      )
+    );
+    await until(
+      () => api.edited.includes("🤖 3 jobs ended"),
+      "the jobs message to close"
+    );
   });
 
   test("dispose waits for the jobs message's closing edit", async () => {
@@ -394,6 +449,53 @@ describe("background jobs", () => {
       "<p>reply 2</p>",
       "<p>reply 3</p>",
     ]);
+  });
+
+  test("/cancel acknowledges an idle bash stop without a model turn", async () => {
+    const { api, session, sessionId } = await chatSession();
+    const done = Promise.withResolvers<void>();
+    jobs.spawn(sessionId, {
+      callId: "bash-stop",
+      lastHandle: 0,
+      start: () => ({
+        kind: "bash",
+        title: "build",
+        settled: done.promise,
+        stop: done.resolve,
+        detail: () => "",
+        result: (identity) => ({
+          customType: "bash_result",
+          display: true,
+          content: `[bash job ${identity.handle} stopped]`,
+          details: { ...identity, command: "build", state: "stopped" },
+        }),
+      }),
+    });
+    await until(() => api.sent.length === 2, "the jobs message");
+    const commands = new Commands(
+      config,
+      api as unknown as Api,
+      {} as SessionRegistry
+    );
+    await commands.handleCommand(
+      {} as Filter<Context, "message">,
+      session,
+      "/cancel"
+    );
+    await until(() => !session.pinned, "the stopped result to land");
+
+    const entries = await new EventLog(
+      join(tmp, "sessions", "1-main.jsonl")
+    ).read();
+    expect(entries.map(({ entry }) => entry)).toContainEqual(
+      expect.objectContaining({
+        type: "custom_message",
+        customType: "bash_result",
+        details: expect.objectContaining({ handle: "B1", state: "stopped" }),
+      })
+    );
+    expect(api.sent.slice(2)).toEqual(["❌ Stopped 1 job."]);
+    expect(prompts).toHaveLength(1);
   });
 
   test("cancel while idle stops the jobs without a turn", async () => {

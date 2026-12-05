@@ -555,7 +555,10 @@ class FrameRecorder {
   private readonly sockets = new Set<ServerWebSocket<unknown>>();
   private readonly server: ReturnType<typeof Bun.serve>;
   // Frames sent before the next `attached`.
-  public readonly ahead: ServerEvent[] = [];
+  public readonly ahead: (
+    | ServerEvent
+    | { readonly type: string; readonly seq: number }
+  )[] = [];
   public head = 0;
   public start = 0;
   /** Records frames but answers none, like a socket the network dropped silently. */
@@ -638,7 +641,7 @@ class FrameRecorder {
       socket.send(
         JSON.stringify({
           type: "attached",
-          sessionId: "s1",
+          sessionId: frame["sessionId"] ?? "s1",
           cwd: "/repo",
           head: this.head,
           start: frame.fromSeq || this.start,
@@ -764,6 +767,34 @@ test("the attached session's own frames wait for the attach to settle", async ()
   await one.connect();
 
   expect(seen.map((event) => event.type)).toEqual(["attached"]);
+});
+
+test("an unknown durable event cannot move the replay cursor mid-switch", async () => {
+  const server = record();
+  const seen: ServerEvent[] = [];
+  const one = client(server, (event) => {
+    seen.push(event);
+  });
+  await one.connect();
+  seen.length = 0;
+
+  server.ahead.push({ type: "future_result", seq: 99 });
+  server.start = 3;
+  server.head = 4;
+  await one.attachTo({ sessionId: "s2" });
+  expect(seen.map((event) => event.type)).toEqual(["attached"]);
+  expect(one.seq).toBe(3);
+
+  const replayed = {
+    type: "notice",
+    seq: 4,
+    severity: "info",
+    text: "new session",
+  } as const;
+  server.emit({ type: "replay", events: [replayed] });
+  await one.send({ type: "ping" });
+  expect(seen.at(-1)).toEqual(replayed);
+  expect(one.seq).toBe(4);
 });
 
 test("a hidden tab stays hidden across a reconnect", async () => {

@@ -17,6 +17,10 @@ import {
 
 import { JobMessage, type Placement } from "#core/jobs/JobMessage";
 import type { JobDeliverer, JobDelivery, JobView, Jobs } from "#core/jobs/Jobs";
+import { BashJob } from "#core/extensions/bash/BashJob";
+import { bashResultView } from "#core/extensions/bash/render";
+import { JobMessageKinds } from "#core/jobs/JobMessageKinds";
+import { MessageText } from "#core/session/MessageText";
 import { SubagentNotice } from "#core/extensions/subagent/SubagentNotice";
 import { SubagentResult } from "#core/extensions/subagent/SubagentResult";
 import { Errors } from "#core/shared/Errors";
@@ -250,16 +254,13 @@ function open(
       .stopAll(id, { by: "user" })
       .then((count) => {
         if (!closed && count > 0) {
-          ctx.ui.notify(
-            `Stopped ${Format.count(count, "subagent job")}.`,
-            "info"
-          );
+          ctx.ui.notify(`Stopped ${Format.count(count, "job")}.`, "info");
         }
       })
       .catch((err: unknown) => {
         if (!closed) {
           ctx.ui.notify(
-            `Could not stop the subagent jobs: ${Errors.describe(err)}`,
+            `Could not stop the background jobs: ${Errors.describe(err)}`,
             "error"
           );
         }
@@ -367,6 +368,21 @@ export default function subagentJobs(
   return (pi) => {
     let session: OpenSession | undefined;
 
+    pi.registerMessageRenderer(
+      JobMessageKinds.BASH_RESULT,
+      (message, options, theme) => {
+        const details = BashJob.resultDetails(message);
+        return (
+          details &&
+          SubagentResultRenderer.paint(
+            bashResultView(details, MessageText.textOf(message.content)),
+            BashJob.isError(details.state),
+            options,
+            theme
+          )
+        );
+      }
+    );
     pi.registerMessageRenderer(
       SubagentResult.CUSTOM_TYPE,
       SubagentResultRenderer.render

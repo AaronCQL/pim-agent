@@ -671,3 +671,32 @@ test("other custom messages, and a result or notice with no job, project nothing
   expect(await p.drain()).toEqual([]);
   expect(p.head).toBe(3);
 });
+
+test("projects a bash completion as a durable command row without a child log", async () => {
+  const log = await entriesOf({
+    type: "custom_message",
+    customType: "bash_result",
+    content: "[bash job B3 timed out]\nstdout log: /cache/example.out",
+    details: {
+      jobId: "call",
+      handle: "B3",
+      state: "timed out",
+      command: "make test",
+    },
+  });
+  const [result] = await log.drain();
+  expect(result).toMatchObject({
+    type: "bash_result",
+    jobId: "call",
+    handle: "B3",
+    state: "timed out",
+    view: {
+      label: "Bash",
+      labelTone: "error",
+      body: [
+        { kind: "text", text: expect.stringContaining("/cache/example.out") },
+      ],
+    },
+  });
+  expect(result).not.toHaveProperty("child");
+});

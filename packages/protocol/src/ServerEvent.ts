@@ -1,3 +1,4 @@
+import type { BashJobState } from "#core/extensions/bash/BashJob";
 import type { JobView } from "#core/jobs/Jobs";
 import type { JobState } from "#core/extensions/subagent/JobState";
 import type { DirectoryListing } from "#core/shared/Directories";
@@ -107,6 +108,16 @@ export type DurableEvent =
       /** The job's short name in its session, `j3`. */
       readonly handle: string;
       readonly view: ToolView;
+    }
+  | {
+      readonly seq: number;
+      readonly type: "bash_result";
+      readonly messageId: string;
+      readonly jobId: string;
+      readonly handle: string;
+      readonly state: BashJobState;
+      readonly view: ToolView;
+      readonly timestamp: number;
     }
   /** A background subagent's one result, appended after its `subagent` spawn call settled. */
   | {
@@ -260,7 +271,7 @@ export type EphemeralEvent =
       readonly type: "session_activity";
       readonly sessionId: string;
       readonly status: SessionStatus;
-      /** Running background subagents; absent when none. */
+      /** Running background jobs; absent when none. */
       readonly jobs?: number;
     }
   /** Broadcast; the read cursor is per session, not per client. */
@@ -309,7 +320,7 @@ export type EphemeralEvent =
       readonly status: SessionStatus;
       /** False while another process holds this session's turn lease. */
       readonly writable: boolean;
-      /** A session in the same cwd is mid-turn or running subagents, so git actions are refused. */
+      /** A session in the same cwd is mid-turn or running jobs, so git actions are refused. */
       readonly repoBusy?: boolean;
       /** Absent when unheld or the lease record is corrupt. */
       readonly heldBy?: {
@@ -351,7 +362,7 @@ export type SessionSummaryView = {
   readonly unread?: boolean;
   /** Absent when idle or not held open by this server. */
   readonly status?: SessionStatus;
-  /** Running background subagents; absent when none or not held open by this server. */
+  /** Running background jobs; absent when none or not held open by this server. */
   readonly jobs?: number;
 };
 
@@ -467,8 +478,8 @@ export function isDurableEvent(event: ServerEvent): event is DurableEvent {
   return "seq" in event;
 }
 
-/** Whether the event belongs to the attached session, so a client mid-attach should drop it. */
-export function isAttachScoped(event: ServerEvent): boolean {
+/** Whether the event belongs to the attached session. Undefined for unknown wire types. */
+export function isAttachScoped(event: ServerEvent): boolean | undefined {
   switch (event.type) {
     case "attached":
     case "replay":
@@ -482,6 +493,7 @@ export function isAttachScoped(event: ServerEvent): boolean {
     case "tool_end":
     case "tool_result":
     case "notice":
+    case "bash_result":
     case "subagent_result":
     case "subagent_notice":
     case "subagent_events":
@@ -507,6 +519,6 @@ export function isAttachScoped(event: ServerEvent): boolean {
       return false;
     default:
       event satisfies never;
-      return false;
+      return undefined;
   }
 }

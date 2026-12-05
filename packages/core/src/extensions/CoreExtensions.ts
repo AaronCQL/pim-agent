@@ -11,6 +11,7 @@ import {
 } from "../shared/ExtensionToggles";
 import type { Surface } from "../shared/Surface";
 import applyPatch from "./apply-patch/index";
+import { BashReconcile } from "./bash/BashReconcile";
 import bash from "./bash/index";
 import edit from "./edit/index";
 import glob from "./glob/index";
@@ -32,7 +33,7 @@ export type PimInlineExtension = {
 };
 
 export type CoreExtensionOptions = {
-  /** Background subagents; omit for synchronous ones (print mode). Children get no subagent extension at all. */
+  /** Background jobs; omit for synchronous tools (print mode). Children get no subagent extension at all. */
   readonly jobs?: Jobs;
 };
 
@@ -43,7 +44,7 @@ function list(
 ): readonly PimInlineExtension[] {
   return [
     { name: "apply-patch", factory: applyPatch },
-    { name: "bash", factory: bash },
+    { name: "bash", factory: (pi) => bash(pi, options.jobs) },
     { name: "edit", factory: edit },
     { name: "glob", factory: glob },
     { name: "grep", factory: grep },
@@ -55,7 +56,10 @@ function list(
           {
             name: "_jobs" as const,
             hidden: true,
-            factory: JobSession.extension(options.jobs, [SubagentReconcile]),
+            factory: JobSession.extension(options.jobs, [
+              SubagentReconcile,
+              BashReconcile,
+            ]),
           },
         ]),
     { name: "subagent", factory: subagent(options) },

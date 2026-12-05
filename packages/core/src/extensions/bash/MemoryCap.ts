@@ -134,4 +134,15 @@ async function stop(unit: string): Promise<void> {
   await systemctl(["--no-block", "stop", unit]);
 }
 
-export const MemoryCap = { limitBytes, scope, stop };
+function stopOnExit(units: readonly string[]): void {
+  if (units.length > 0) {
+    Bun.spawnSync({
+      cmd: ["systemctl", "--user", "--no-block", "stop", ...units],
+      stdout: "ignore",
+      stderr: "ignore",
+      timeout: 500,
+    });
+  }
+}
+
+export const MemoryCap = { limitBytes, scope, stop, stopOnExit };

@@ -65,25 +65,25 @@ function customEntry(message: JobMessage): SessionEntry {
   };
 }
 
-test("workers share handles across kinds, including spawns on other branches", () => {
+test("workers have separate handle counters, including spawns on other branches", () => {
   const jobs = new Jobs();
-  const elsewhere = [spawnEntry("bash", "old-bash", "j6")];
+  const elsewhere = [spawnEntry("bash", "old-bash", "B6")];
   const branch = [spawnEntry("subagent", "old-agent", "j2")];
-  const lastHandle = Jobs.lastHandle([...elsewhere, ...branch]);
+  const entries = [...elsewhere, ...branch];
   const subagent = worker("subagent", "subagent_result");
   const bash = worker("bash", "bash_result");
   const first = jobs.spawn(PARENT, {
     callId: "agent",
-    lastHandle,
+    lastHandle: Jobs.lastHandle(entries, "subagent"),
     start: () => subagent.worker,
   });
   const second = jobs.spawn(PARENT, {
     callId: "bash",
-    lastHandle,
+    lastHandle: Jobs.lastHandle(entries, "bash"),
     start: () => bash.worker,
   });
 
-  expect([first.handle, second.handle]).toEqual(["j7", "j8"]);
+  expect([first.handle, second.handle]).toEqual(["S3", "B7"]);
   expect(jobs.list(PARENT, "subagent")).toEqual([first]);
   expect(jobs.list(PARENT)).toEqual([first, second]);
 });
@@ -151,20 +151,20 @@ test("a worker without usage or steer finishes through the shared branch and bou
   expect(jobs.list(PARENT)).toEqual([
     {
       id: "call",
-      handle: "j1",
+      handle: "B1",
       kind: "bash",
       title: "fake work",
       startedAt: 1000,
     },
   ]);
   expect(JobLine.parts(view, 2000)).toEqual({
-    handle: "j1",
-    stats: [],
+    handle: "B1",
+    stats: [{ text: "fake work", code: true }],
     elapsed: "1s",
   });
-  expect(JobLine.text(view, 2000)).toBe("- j1 · 1s · fake work");
-  expect(jobs.peek(PARENT, "j1")).toBe("Working on j1");
-  await expect(jobs.steer(PARENT, "j1", "go")).rejects.toThrow(
+  expect(JobLine.text(view, 2000)).toBe("- B1 · 1s · fake work");
+  expect(jobs.peek(PARENT, "B1")).toBe("Working on B1");
+  await expect(jobs.steer(PARENT, "B1", "go")).rejects.toThrow(
     "does not support steering"
   );
 
@@ -175,7 +175,7 @@ test("a worker without usage or steer finishes through the shared branch and bou
   const pi = {
     on: (event: string, handler: never) => handlers.set(event, handler),
   } as unknown as ExtensionAPI;
-  const spawn = spawnEntry("bash", "call", "j1");
+  const spawn = spawnEntry("bash", "call", "B1");
   let branch: SessionEntry[] = [];
   const session = {
     getSessionId: () => PARENT,
@@ -211,12 +211,12 @@ test("a worker without usage or steer finishes through the shared branch and bou
   expect(entry).toMatchObject({
     type: "custom_message",
     content: "completed fake work",
-    details: { jobId: "call", handle: "j1" },
+    details: { jobId: "call", handle: "B1" },
   });
   const plain = JSON.parse(JSON.stringify(entry)) as JobMessage;
   expect(plain.details).toEqual({
     jobId: "call",
-    handle: "j1",
+    handle: "B1",
     stillRunning: [],
   });
   expect(JobMessage.key(plain)).toBe("bash_result:call");
@@ -229,4 +229,68 @@ test("a worker without usage or steer finishes through the shared branch and bou
   expect(JobMessage.placement(session, plain)).toBe("landed");
   expect(boundary()).toBeUndefined();
   expect(jobs.hasPending(PARENT)).toBe(false);
+});
+
+test("tail updates batch all bash rows at one tick per session", async () => {
+  let tick: (() => void) | undefined;
+  const every = mock((ms: number, refresh: () => void) => {
+    expect(ms).toBe(1000);
+    tick = refresh;
+    return () => {
+      tick = undefined;
+    };
+  });
+  const jobs = new Jobs({ every });
+  const updates = mock(() => {});
+  jobs.subscribe(PARENT, updates);
+  let line = "before";
+  for (const callId of ["a", "b"]) {
+    jobs.spawn(PARENT, {
+      callId,
+      lastHandle: 0,
+      start: () => ({
+        ...worker("bash", "bash_result").worker,
+        latestLine: () => `${callId} ${line}`,
+      }),
+    });
+  }
+  expect(every).toHaveBeenCalledTimes(1);
+  updates.mockClear();
+  line = "intermediate";
+  line = "after";
+  tick?.();
+  tick?.();
+  expect(updates).toHaveBeenCalledTimes(1);
+  expect(jobs.list(PARENT).map((job) => job.latestLine)).toEqual([
+    "a after",
+    "b after",
+  ]);
+  await jobs.stopAll(PARENT, { by: "user" });
+  expect(tick).toBeUndefined();
+});
+
+test("shutdown closes admission before asking even the first job to stop", async () => {
+  const jobs = new Jobs();
+  const held = worker("bash", "bash_result");
+  const raced = mock(() => worker("bash", "bash_result").worker);
+  const stop = mock(() => {
+    expect(jobs.accepting).toBe(false);
+    expect(() =>
+      jobs.spawn("another session", {
+        callId: "late",
+        lastHandle: 0,
+        start: raced,
+      })
+    ).toThrow("shutting down");
+    held.finish("stopped");
+  });
+  jobs.spawn(PARENT, {
+    callId: "live",
+    lastHandle: 0,
+    start: () => ({ ...held.worker, stop }),
+  });
+  await jobs.stopEverything();
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(raced).not.toHaveBeenCalled();
+  expect(jobs.runningSessions()).toEqual([]);
 });

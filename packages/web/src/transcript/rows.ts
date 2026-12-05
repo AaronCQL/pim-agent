@@ -109,6 +109,17 @@ function append(
       upsertTool(rows, toolIndex, toolRow(event, event.isError, false));
       break;
     }
+    case "bash_result":
+      upsertTool(rows, toolIndex, {
+        kind: "tool",
+        id: event.messageId,
+        name: "bash",
+        view: event.view,
+        isError: event.state !== "done" && event.state !== "stopped",
+        isPartial: false,
+        handle: event.handle,
+      });
+      break;
     case "subagent_result":
       upsertTool(rows, toolIndex, {
         kind: "tool",

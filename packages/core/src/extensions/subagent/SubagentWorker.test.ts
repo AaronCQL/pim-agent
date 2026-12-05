@@ -92,7 +92,7 @@ describe("Jobs", () => {
     expect(jobs.list(PARENT)).toEqual([
       {
         id: "call-1",
-        handle: "j1",
+        handle: "S1",
         kind: "subagent",
         title: "task call-1",
         startedAt: 1_000,
@@ -145,7 +145,7 @@ describe("Jobs", () => {
     await held("call-3");
 
     expect(jobs.hasPending(PARENT)).toBe(true);
-    expect(jobs.list(PARENT).map((job) => job.handle)).toEqual(["j6", "j7"]);
+    expect(jobs.list(PARENT).map((job) => job.handle)).toEqual(["S6", "S7"]);
     await jobs.stopAll(PARENT, { by: "user" });
   });
 
@@ -165,11 +165,11 @@ describe("Jobs", () => {
     expect(result.customType).toBe("subagent_result");
     expect(result.display).toBe(true);
     expect(result.content).toBe(
-      "[subagent job j1 done]\nthe answer\n\nStill running: j2."
+      "[subagent job S1 done]\nthe answer\n\nStill running: S2."
     );
     expect(result.details).toMatchObject({
       jobId: "call-1",
-      handle: "j1",
+      handle: "S1",
       prompt: "task call-1\nwith details",
       state: "done",
       returnedOutput: "the answer",
@@ -189,7 +189,7 @@ describe("Jobs", () => {
     expect(deliveries[0]?.wake).toBe(true);
     expect(deliveries[0]?.result.details.state).toBe("failed");
     expect(deliveries[0]?.result.content).toContain(
-      "[subagent job j1 failed]\nSubagent failed: error. Error: provider exploded."
+      "[subagent job S1 failed]\nSubagent failed: error. Error: provider exploded."
     );
   });
 
@@ -371,7 +371,7 @@ describe("Jobs", () => {
       args: { query: "callers" },
     });
 
-    const result = await jobs.stop(PARENT, "j1", {
+    const result = await jobs.stop(PARENT, "S1", {
       by: "agent",
       reason: "no longer needed",
     });
@@ -384,7 +384,7 @@ describe("Jobs", () => {
     });
     expect(result.content).toBe(
       [
-        "[subagent job j1 stopped by agent: no longer needed]",
+        "[subagent job S1 stopped by agent: no longer needed]",
         "Partial output:",
         "halfway",
         "Recent tool calls:",
@@ -422,17 +422,17 @@ describe("Jobs", () => {
 
   test("resolves a handle, else an id, to the one running job it names", async () => {
     const { jobs, held } = setup();
-    await held("j2");
+    await held("S2");
     await held("call-b");
 
-    expect(jobs.resolve(PARENT, "j2").id).toBe("call-b");
-    expect(jobs.resolve(PARENT, "j1").id).toBe("j2");
-    expect(jobs.resolve(PARENT, "call-b").handle).toBe("j2");
+    expect(jobs.resolve(PARENT, "S2").id).toBe("call-b");
+    expect(jobs.resolve(PARENT, "S1").id).toBe("S2");
+    expect(jobs.resolve(PARENT, "call-b").handle).toBe("S2");
     expect(() => jobs.resolve(PARENT, "nope", SubagentWorker.scope)).toThrow(
-      'No running subagent job with handle or id "nope"; it may have finished, and its result arrives as a subagent_result message. Running: j1, j2.'
+      'No running subagent job with handle or id "nope"; it may have finished, and its result arrives as a subagent_result message. Running: S1, S2.'
     );
     await jobs.stopAll(PARENT, { by: "user" });
-    expect(() => jobs.resolve(PARENT, "j1")).toThrow("No jobs are running.");
+    expect(() => jobs.resolve(PARENT, "S1")).toThrow("No jobs are running.");
   });
 
   test("stop stops only the job it names, and its result lists the rest", async () => {
@@ -440,10 +440,10 @@ describe("Jobs", () => {
     await held("a");
     const b = await held("b");
 
-    const result = await jobs.stop(PARENT, "j1", { by: "agent" });
+    const result = await jobs.stop(PARENT, "S1", { by: "agent" });
 
     expect(result.details.jobId).toBe("a");
-    expect(result.content.split("\n").at(-1)).toBe("Still running: j2.");
+    expect(result.content.split("\n").at(-1)).toBe("Still running: S2.");
     expect(jobs.list(PARENT).map((job) => job.id)).toEqual(["b"]);
     b.finish("done");
   });
@@ -564,7 +564,7 @@ describe("Jobs", () => {
     const { jobs, held } = setup();
     const session = await held("call-1");
 
-    expect((await jobs.steer(PARENT, "j1", "look at the tests too")).id).toBe(
+    expect((await jobs.steer(PARENT, "S1", "look at the tests too")).id).toBe(
       "call-1"
     );
     expect(session.steered).toEqual(["look at the tests too"]);
@@ -572,7 +572,7 @@ describe("Jobs", () => {
     session.finish("done");
     await until(() => !jobs.hasRunning(PARENT), "the job to finish");
     await expect(
-      jobs.steer(PARENT, "j1", "late", SubagentWorker.scope)
+      jobs.steer(PARENT, "S1", "late", SubagentWorker.scope)
     ).rejects.toThrow("No running subagent job");
   });
 
@@ -592,9 +592,9 @@ describe("Jobs", () => {
     });
     clock.now = 1_000 + 125_000;
 
-    expect(jobs.peek(PARENT, "j1")).toBe(
+    expect(jobs.peek(PARENT, "S1")).toBe(
       [
-        "Job j1: running for 2m 5s, 1 turn, $0.00",
+        "Job S1: running for 2m 5s, 1 turn, $0.00",
         "Prompt: task call-1",
         "Recent tool calls:",
         "- mcp_lookup callers (running)",
@@ -702,7 +702,7 @@ describe("Jobs context notice", () => {
       customType: "subagent_notice",
       display: true,
       content: [
-        "[subagent job j1 at 40% context, still running]",
+        "[subagent job S1 at 40% context, still running]",
         "3 turns · $7.50 · 40.2%/1.0M · 30m 0s",
         "Recent tool calls:",
         "- mcp_read b (done)",
@@ -712,7 +712,7 @@ describe("Jobs context notice", () => {
       ].join("\n"),
       details: {
         jobId: "call-1",
-        handle: "j1",
+        handle: "S1",
         contextTokens: 402_000,
         contextWindow: 1_000_000,
         turns: 3,
@@ -745,8 +745,8 @@ describe("Jobs context notice", () => {
     expect(
       notices().map(({ message }) => message.content.split("\n")[0])
     ).toEqual([
-      "[subagent job j1 at 41% context, still running]",
-      "[subagent job j1 at 81% context, still running]",
+      "[subagent job S1 at 41% context, still running]",
+      "[subagent job S1 at 81% context, still running]",
     ]);
     expect(notices()[1]?.message.content).toContain("running out of room");
   });
@@ -805,7 +805,7 @@ describe("Jobs context notice", () => {
     spawn("call-1", { session: stubborn, parent: sized });
     await until(() => stubborn.promptCalls === 1, "the child to be prompted");
 
-    const stopping = jobs.stop(PARENT, "j1", { by: "agent", reason: "done" });
+    const stopping = jobs.stop(PARENT, "S1", { by: "agent", reason: "done" });
     await until(() => stubborn.abortCalls === 1, "the stop");
     stubborn.fill(500_000);
     grace.resolve();

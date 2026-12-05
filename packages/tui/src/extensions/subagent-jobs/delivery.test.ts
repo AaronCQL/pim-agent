@@ -3,8 +3,11 @@ import type {
   ExtensionFactory,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
+import { BashJob } from "#core/extensions/bash/BashJob";
+import bash from "#core/extensions/bash/index";
 import {
   startParent,
   type Parent,
@@ -99,7 +102,7 @@ describe("a result", () => {
     expect(parent.results("c1")).toMatchObject([{ state: "done" }]);
     expect(parent.requests).toHaveLength(3);
     expect(JSON.stringify(parent.requests[2]?.messages)).toContain(
-      "[subagent job j1 done]"
+      "[subagent job S1 done]"
     );
   });
 
@@ -328,3 +331,86 @@ describe("a result whose spawn is on another branch", () => {
     expect(parent.jobs.hasDue(parent.id)).toBe(false);
   });
 });
+
+test.each(["branch", "compaction"])(
+  "bash completion waits through %s and lands once",
+  async (mode) => {
+    const compacting = Promise.withResolvers<void>();
+    const compacted = Promise.withResolvers<void>();
+    const holdCompaction: ExtensionFactory = (pi) => {
+      pi.on("session_before_compact", async ({ preparation }) => {
+        compacting.resolve();
+        await compacted.promise;
+        return {
+          compaction: {
+            summary: "earlier work",
+            firstKeptEntryId: preparation.firstKeptEntryId,
+            tokensBefore: preparation.tokensBefore,
+          },
+        };
+      });
+    };
+    const jobs = new Jobs();
+    const parent = await start([], {
+      jobs,
+      extensions: [(pi) => bash(pi, jobs), holdCompaction],
+      settings: { compaction: { keepRecentTokens: 1 } },
+      script: (_request, i) =>
+        i === 0
+          ? {
+              call: {
+                id: "bash-call",
+                name: "bash",
+                arguments: {
+                  command:
+                    "while [[ ! -f release-bash ]]; do sleep .01; done; echo completed-once",
+                  background: true,
+                },
+              },
+            }
+          : { text: "ok" },
+    });
+    await parent.session.prompt("start bash");
+    const sm = parent.session.sessionManager;
+    const home = sm.getLeafId()!;
+    const results = () =>
+      sm
+        .getBranch()
+        .flatMap((e) =>
+          e.type === "custom_message" ? (BashJob.resultDetails(e) ?? []) : []
+        );
+    expect(jobs.list(parent.id)).toMatchObject([
+      { id: "bash-call", handle: "B1" },
+    ]);
+
+    const compact =
+      mode === "compaction" ? parent.session.compact() : undefined;
+    try {
+      if (compact) {
+        await compacting.promise;
+      } else {
+        await parent.session.navigateTree(entryId(sm.getBranch(), isUser));
+      }
+      await Bun.write(join(sm.getCwd(), "release-bash"), "go");
+      await until(() => !jobs.hasRunning(parent.id), "bash to finish");
+      expect(results()).toEqual([]);
+    } finally {
+      compacted.resolve();
+    }
+    if (compact) {
+      await compact;
+      expect(sm.getBranch().some((e) => e.type === "compaction")).toBe(true);
+    } else {
+      await parent.session.navigateTree(home);
+    }
+    await parent.settled();
+    expect(results()).toMatchObject([
+      { jobId: "bash-call", state: "done", handle: "B1" },
+    ]);
+    expect(parent.requests).toHaveLength(3);
+    expect(JSON.stringify(parent.requests[2]?.messages)).toContain(
+      "completed-once"
+    );
+    expect(parent.errors).toEqual([]);
+  }
+);

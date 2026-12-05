@@ -1488,7 +1488,7 @@ export class SessionStore {
     if (isDurableEvent(event)) {
       this.setState((draft) => {
         ingestDurable(draft, event);
-        if (event.type === "subagent_result") {
+        if (event.type === "subagent_result" || event.type === "bash_result") {
           setJobs(
             draft,
             draft.jobs.filter((job) => job.id !== event.jobId)

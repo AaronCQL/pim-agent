@@ -15,8 +15,23 @@ function row(job: JobView, now: number, theme: Theme, width: number): string {
   const parts = JobLine.parts(job, now);
   const head = `${theme.fg("accent", parts.handle)}${theme.fg("muted", ":")} `;
   const room = width - visibleWidth(head) - visibleWidth(parts.elapsed) - 1;
+  const [command, latest] = job.kind === "bash" ? parts.stats : [];
+  const spans =
+    command && latest
+      ? [
+          {
+            ...command,
+            text: truncateToWidth(
+              command.text,
+              Math.max(1, Math.floor(room / 2)),
+              ELLIPSIS
+            ),
+          },
+          latest,
+        ]
+      : parts.stats;
   const stats = truncateToWidth(
-    parts.stats
+    spans
       .map((span) => {
         const color = AnsiPainter.themeColorFor(span.tone);
         return color === undefined ? span.text : theme.fg(color, span.text);
@@ -37,7 +52,7 @@ function row(job: JobView, now: number, theme: Theme, width: number): string {
 
 function heading(count: number, theme: Theme): string {
   return (
-    theme.bold(Format.count(count, "subagent job")) +
+    theme.bold(Format.count(count, "job")) +
     theme.fg("muted", ` · ${keyText("app.interrupt")} to stop`)
   );
 }

@@ -5,6 +5,7 @@ import type { JobView } from "#core/jobs/Jobs";
 import { Format } from "#core/shared/Format";
 import { Timers, type Every } from "#core/shared/Timers";
 import type { Span, Tone } from "#core/view/ViewBlock";
+import { Markdown } from "./Markdown";
 import { RichMessage, type EditOutcome } from "./RichMessage";
 import type { SessionId } from "./Session";
 import { BR } from "./TelegramHtml";
@@ -48,7 +49,15 @@ function stat(span: Span): string {
 
 function row(job: JobView, now: number): string {
   const line = JobLine.parts(job, now);
-  return `• <b>${line.handle}</b>: ${[...line.stats.map(stat), line.elapsed].join(JobLine.SEPARATOR)}`;
+  const stats =
+    job.kind === "bash"
+      ? [
+          Markdown.escape(
+            (line.stats[0]?.text ?? "").slice(0, 160).toWellFormed()
+          ),
+        ]
+      : line.stats.map(stat);
+  return `• <b>${line.handle}</b>: ${[...stats, line.elapsed].join(JobLine.SEPARATOR)}`;
 }
 
 /** One chat message listing the session's running jobs; it outlives the turns that spawn them. */

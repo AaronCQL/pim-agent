@@ -6,51 +6,40 @@ import {
 } from "./schema";
 
 export class StreamCapture {
-  private chunks: Uint8Array[] = [];
-  private totalBytesAccum = 0;
-  private fullBytes: Uint8Array | null = null;
+  private readonly head: Uint8Array;
+  private readonly tail: Uint8Array;
+  private bytes: number;
+
+  constructor() {
+    this.head = new Uint8Array(STREAM_HEAD_BYTES);
+    this.tail = new Uint8Array(STREAM_TAIL_BYTES);
+    this.bytes = 0;
+  }
 
   push(chunk: Uint8Array): void {
-    if (chunk.byteLength === 0) {
-      return;
-    }
-    this.chunks.push(chunk);
-    this.totalBytesAccum += chunk.byteLength;
+    const headAt = Math.min(this.bytes, this.head.length);
+    const headCount = Math.min(chunk.length, this.head.length - headAt);
+    this.head.set(chunk.subarray(0, headCount), headAt);
+    const from = Math.max(headCount, chunk.length - this.tail.length);
+    const at =
+      (Math.max(0, this.bytes - this.head.length) + from - headCount) %
+      this.tail.length;
+    const split = Math.min(chunk.length, from + this.tail.length - at);
+    this.tail.set(chunk.subarray(from, split), at);
+    this.tail.set(chunk.subarray(split), 0);
+    this.bytes += chunk.length;
   }
 
   get totalBytes(): number {
-    return this.totalBytesAccum;
+    return this.bytes;
   }
 
-  /** The first `n` bytes, across chunk boundaries. */
   lead(n: number): Uint8Array {
-    if (this.fullBytes) {
-      return this.fullBytes.subarray(0, n);
-    }
-    const lead = new Uint8Array(Math.min(n, this.totalBytesAccum));
-    let at = 0;
-    for (const chunk of this.chunks) {
-      if (at === lead.byteLength) {
-        break;
-      }
-      const take = chunk.subarray(0, lead.byteLength - at);
-      lead.set(take, at);
-      at += take.byteLength;
-    }
-    return lead;
+    return this.head.subarray(0, Math.min(n, this.bytes));
   }
 
-  full(): Uint8Array {
-    if (!this.fullBytes) {
-      this.fullBytes = Buffer.concat(this.chunks, this.totalBytesAccum);
-      this.chunks = [];
-    }
-    return this.fullBytes;
-  }
-
-  /** Opaque streams (images) are neither cut nor decoded. */
   snapshot(opaque = false): CapturedStream {
-    const totalBytes = this.totalBytesAccum;
+    const totalBytes = this.bytes;
     const untruncated = {
       totalBytes,
       truncated: false,
@@ -61,13 +50,22 @@ export class StreamCapture {
       return { text: "", ...untruncated };
     }
     const dec = new TextDecoder();
-    const all = this.full();
-    if (totalBytes <= STREAM_HEAD_BYTES + STREAM_TAIL_BYTES) {
-      return { text: dec.decode(all), ...untruncated };
+    const head = this.lead(this.head.length);
+    const afterHead = Math.max(0, totalBytes - this.head.length);
+    const middle = Math.max(0, afterHead - this.tail.length);
+    if (middle === 0) {
+      return {
+        text: dec.decode(
+          Buffer.concat([head, this.tail.subarray(0, afterHead)])
+        ),
+        ...untruncated,
+      };
     }
-    const headText = dec.decode(all.subarray(0, STREAM_HEAD_BYTES));
-    const tailText = dec.decode(all.subarray(totalBytes - STREAM_TAIL_BYTES));
-    const middle = totalBytes - STREAM_HEAD_BYTES - STREAM_TAIL_BYTES;
+    const at = afterHead % this.tail.length;
+    const headText = dec.decode(head);
+    const tailText = dec.decode(
+      Buffer.concat([this.tail.subarray(at), this.tail.subarray(0, at)])
+    );
     return {
       text: `${headText}\n... ${middle} bytes truncated ...\n${tailText}`,
       totalBytes,

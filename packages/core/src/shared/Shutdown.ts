@@ -4,16 +4,20 @@ const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 export type FatalSignal = (typeof SIGNALS)[number];
 
+const firstHooks = new Set<() => void>();
 const hooks = new Set<() => void>();
 let exitHooked = false;
 
 /**
  * Runs `hook` synchronously as the process exits; registering it again is a no-op.
  * A signal reaches it only through the process's signal owner exiting, so libraries
- * register here and never handle signals themselves.
+ * register here and never handle signals themselves. `first` hooks run before the rest:
+ * killing child processes must not wait on another hook's file I/O.
  */
-function onExit(hook: () => void): void {
-  hooks.add(hook);
+function onExit(hook: () => void, options: { first?: boolean } = {}): void {
+  if (!firstHooks.has(hook) && !hooks.has(hook)) {
+    (options.first === true ? firstHooks : hooks).add(hook);
+  }
   if (!exitHooked) {
     exitHooked = true;
     process.on("exit", runHooks);
@@ -21,7 +25,7 @@ function onExit(hook: () => void): void {
 }
 
 function runHooks(): void {
-  for (const hook of hooks) {
+  for (const hook of [...firstHooks, ...hooks]) {
     try {
       hook();
     } catch {}

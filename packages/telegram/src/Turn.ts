@@ -1,6 +1,7 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { Api } from "grammy";
 
+import { JobMessageKinds } from "#core/jobs/JobMessageKinds";
 import { MessageText } from "#core/session/MessageText";
 import { Errors } from "#core/shared/Errors";
 import { Renderer, type TurnEndState } from "./Renderer";
@@ -26,7 +27,14 @@ async function run(
       running = true;
       renderer.start();
     }
-    if (!running) {
+    if (
+      !running &&
+      !(
+        event.type === "entry_appended" &&
+        event.entry.type === "custom_message" &&
+        event.entry.customType === JobMessageKinds.BASH_RESULT
+      )
+    ) {
       return;
     }
     if (event.type === "agent_settled") {

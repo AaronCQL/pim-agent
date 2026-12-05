@@ -59,7 +59,7 @@ function paint(store: SessionStore): HTMLElement {
 }
 
 function dock(host: HTMLElement): HTMLElement | null {
-  return host.querySelector("section[aria-label='Background subagents']");
+  return host.querySelector("section[aria-label='Background jobs']");
 }
 
 function rows(host: HTMLElement): readonly HTMLButtonElement[] {
@@ -268,7 +268,7 @@ test("more than three jobs fold behind one line that opens onto them all", () =>
     )
   );
   expect(rows(host)).toHaveLength(0);
-  expect(summary(host)!.textContent).toBe("4 subagents running30s");
+  expect(summary(host)!.textContent).toBe("4 jobs running30s");
   expect(summary(host)!.getAttribute("aria-expanded")).toBe("false");
 
   summary(host)!.click();
@@ -293,4 +293,38 @@ test("switching session takes the other session's jobs off the dock", () => {
 
   feed(store, { ...attached(), sessionId: "s2" } as ServerEvent);
   expect(dock(host)).toBeNull();
+});
+
+test("a bash row shows its command and refreshed tail without a watch action", () => {
+  jest.useFakeTimers();
+  setSystemTime(new Date(3000));
+  const { store, sent } = connected();
+  const bash = {
+    id: "bash-call",
+    handle: "B1",
+    kind: "bash" as const,
+    title: "echo work",
+    startedAt: 1000,
+    latestLine: "first",
+  };
+  feed(store, jobs(job("a"), bash));
+  const host = paint(store);
+  const row = host.querySelector<HTMLButtonElement>("li > button[disabled]")!;
+  expect(row.textContent).toBe("B1:echo work ⬝ first2s");
+  feed(store, jobs(job("a"), { ...bash, latestLine: "next" }));
+  expect(row.textContent).toBe("B1:echo work ⬝ next2s");
+  row.click();
+  expect(sent).toEqual([]);
+  feed(store, {
+    type: "bash_result",
+    seq: 1,
+    messageId: "result",
+    jobId: bash.id,
+    handle: bash.handle,
+    state: "done",
+    timestamp: 3000,
+    view: { label: "Bash", title: [{ kind: "text", text: "B1 done" }] },
+  });
+  expect(host.querySelector("li > button[disabled]")).toBeNull();
+  expect(store.state.durable).toHaveLength(1);
 });

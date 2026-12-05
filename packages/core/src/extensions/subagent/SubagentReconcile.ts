@@ -45,7 +45,7 @@ function spawns(entries: Entries): readonly SpawnDetails[] {
 async function run(jobs: Jobs, session: ParentSession): Promise<void> {
   const parentSessionId = session.getSessionId();
   const branch = session.getBranch();
-  const answered = new Set(branch.map(JobMessage.resultJobIdOf));
+  const answered = new Set(session.getEntries().map(JobMessage.resultJobIdOf));
   const lost = spawns(branch).filter(
     (spawn) =>
       !answered.has(spawn.jobId) &&

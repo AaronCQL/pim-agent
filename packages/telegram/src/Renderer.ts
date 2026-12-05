@@ -5,6 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Api } from "grammy";
 
+import { BashJob } from "#core/extensions/bash/BashJob";
 import { subagentResultView } from "#core/extensions/subagent/render";
 import { SubagentResult } from "#core/extensions/subagent/SubagentResult";
 import { MessageText } from "#core/session/MessageText";
@@ -68,6 +69,7 @@ export class Renderer {
   private readonly calls = new Map<string, ToolCall>();
   /** Jobs whose result is already a row. */
   private readonly results = new Set<string>();
+  private readonly bashReplies: string[] = [];
   private readonly cwd: string;
   private readonly typing: TypingIndicator;
   private statusMessageId: number | undefined;
@@ -190,6 +192,13 @@ export class Renderer {
     this.flushThinking();
     this.narration = "";
     await this.flushEdit(state);
+    for (const reply of this.bashReplies.splice(0)) {
+      try {
+        await this.sendMessage(reply, { status: false });
+      } catch (error) {
+        console.warn("[bot] bash result reply failed:", error);
+      }
+    }
     const textToSend = finalText.trim()
       ? finalText
       : this.streamedFinalText.trim();
@@ -245,6 +254,21 @@ export class Renderer {
 
   /** Once per job, whether its result arrives as a message or as a turn-boundary entry. */
   private addResult(message: CustomMessageLike): void {
+    const bash = BashJob.resultDetails(message);
+    if (bash !== undefined) {
+      if (!this.results.has(bash.jobId)) {
+        this.results.add(bash.jobId);
+        const text = MessageText.textOf(message.content);
+        const sample =
+          text.length > 3900
+            ? `${text.slice(0, 2700)}\n…\n${text.slice(-1100)}`
+            : text;
+        this.bashReplies.push(
+          `<pre>${Markdown.escape(sample.toWellFormed())}</pre>`
+        );
+      }
+      return;
+    }
     if (this.logsMode === "off") {
       return;
     }

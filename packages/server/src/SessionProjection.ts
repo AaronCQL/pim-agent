@@ -7,6 +7,8 @@ import type {
   FileEntry,
 } from "@earendil-works/pi-coding-agent";
 
+import { BashJob } from "#core/extensions/bash/BashJob";
+import { bashResultView } from "#core/extensions/bash/render";
 import {
   subagentNoticeView,
   subagentResultView,
@@ -117,7 +119,11 @@ export class SessionProjection {
       };
     }
     if (entry.type === "custom_message") {
-      return subagentResult(seq, entry) ?? subagentNotice(seq, entry);
+      return (
+        bashResult(seq, entry) ??
+        subagentResult(seq, entry) ??
+        subagentNotice(seq, entry)
+      );
     }
     if (!isMessageEntry(entry)) {
       return undefined;
@@ -264,6 +270,25 @@ function splitTurn(
     first -= 1;
   }
   return first;
+}
+
+function bashResult(
+  seq: number,
+  entry: CustomMessageEntry
+): DurableEvent | undefined {
+  const details = BashJob.resultDetails(entry);
+  return (
+    details && {
+      seq,
+      type: "bash_result",
+      messageId: entry.id,
+      jobId: details.jobId,
+      handle: details.handle,
+      state: details.state,
+      view: bashResultView(details, MessageText.textOf(entry.content)),
+      timestamp: Date.parse(entry.timestamp),
+    }
+  );
 }
 
 function subagentResult(

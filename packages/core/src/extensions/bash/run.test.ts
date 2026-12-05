@@ -1,17 +1,26 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import {
+  chmod,
+  type FileHandle,
+  mkdtemp,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PNG_MAGIC } from "../../shared/fixtures/images";
+import { dirname, join } from "node:path";
+import { png, PNG_MAGIC } from "../../shared/fixtures/images";
+import { runScript } from "../../shared/fixtures/script";
+import { until } from "../../shared/fixtures/wait";
 import { Images } from "../../shared/Images";
 import { SpillCache } from "../../shared/SpillCache";
+import { BashJob } from "./BashJob";
 import { StreamCapture } from "./capture";
 import { MEMORY_LIMIT_VAR, MemoryCap } from "./MemoryCap";
-import {
-  killAllActiveBashGroups,
-  runBashCommand,
-  sniffStdoutImage,
-} from "./run";
+import { formatResult } from "./format";
+import { runBashCommand, sniffStdoutImage, startBashCommand } from "./run";
+import { StreamSpool } from "./StreamSpool";
 import {
   DRAIN_GRACE_MS,
   KILL_GRACE_MS,
@@ -199,28 +208,44 @@ describe("runBashCommand (integration)", () => {
 
   test("aborts when signal fires", async () => {
     const ctrl = new AbortController();
-    const promise = runBashCommand("sleep 5", 5000, ctrl.signal, process.cwd());
+    const run = await startBashCommand("sleep 5", 5000, process.cwd());
+    const promise = run.foreground(ctrl.signal);
     ctrl.abort();
     const r = await promise;
-    expect(r.aborted).toBe(true);
+    expect(r.kind === "settled" && r.result.aborted).toBe(true);
   });
 
   test("returns promptly when a backgrounded child inherits the pipe", async () => {
-    const startedAt = Date.now();
-    const r = await runBashCommand(
-      "nohup sleep 47 > /dev/null 2>&1 & disown; echo done",
-      5000,
-      undefined,
-      process.cwd()
-    );
-    const elapsed = Date.now() - startedAt;
-    expect(r.exitCode).toBe(0);
-    expect(r.timedOut).toBe(false);
-    expect(r.stdout.text.trim()).toBe("done");
-    expect(elapsed).toBeLessThan(2000);
+    const marker = `pim-test-inherited-${Bun.randomUUIDv7()}`;
     try {
-      Bun.spawnSync({ cmd: ["pkill", "-f", "sleep 47"] });
-    } catch {}
+      const clock = manualClock();
+      const run = await startBashCommand(
+        `bash -c ${shellQuote(`exec -a ${marker} sleep 47`)} & disown; echo done`,
+        5000,
+        process.cwd(),
+        undefined,
+        clock
+      );
+      const pending = run.foreground(undefined);
+      await until(
+        () =>
+          clock.hasDelay(DRAIN_GRACE_MS) &&
+          Bun.spawnSync(["pgrep", "-f", marker]).exitCode === 0,
+        "the inherited pipe and drain grace"
+      );
+      clock.advance(DRAIN_GRACE_MS);
+      const settled = await pending;
+      if (settled.kind !== "settled") {
+        throw new Error("command detached");
+      }
+      const r = settled.result;
+      expect(r.exitCode).toBe(0);
+      expect(r.stdout.text.trim()).toBe("done");
+      expect(r.stdout.incomplete).toBe(true);
+      expect(Bun.spawnSync(["pgrep", "-f", marker]).exitCode).toBe(0);
+    } finally {
+      Bun.spawnSync(["pkill", "-f", marker]);
+    }
   });
 
   test("timeout kills the whole process group", async () => {
@@ -273,31 +298,368 @@ describe("runBashCommand (integration)", () => {
     } catch {}
   });
 
-  test("killAllActiveBashGroups sweeps in-flight subtrees", async () => {
-    const id = Date.now();
-    const marker = `/tmp/pim-test-active-${id}.marker`;
-    const ready = `/tmp/pim-test-active-${id}.ready`;
-    const processMarker = `pim-test-active-${id}`;
-    const pending = runBashCommand(
-      `touch ${shellQuote(ready)}; bash -c ${shellQuote(`exec -a ${processMarker} sleep 30`)} && touch ${shellQuote(marker)}`,
-      30_000,
-      undefined,
-      process.cwd()
+  test("a second shutdown signal kills a detached group that ignores TERM", async () => {
+    const marker = `pim-test-forced-${Bun.randomUUIDv7()}`;
+    const ready = join(testPimHomeDir!, marker);
+    await withMemoryLimit("off", async () => {
+      const script = runScript(join(import.meta.dir, "fixtures/shutdown.ts"), [
+        `trap '' TERM; touch ${shellQuote(ready)}; exec -a ${marker} sleep 60`,
+      ]);
+      try {
+        await waitForFile(ready, 3000);
+        process.kill(script.pid, "SIGTERM");
+        await script.printed("stopping");
+        process.kill(script.pid, "SIGTERM");
+        expect(await script.exited).toBe(143);
+        await waitForNoProcess(marker, 1000);
+      } finally {
+        Bun.spawnSync(["pkill", "-KILL", "-f", marker]);
+      }
+    });
+  });
+
+  test("settles at the drain deadline with a write still pending, then closes the spool", async () => {
+    const clock = manualClock();
+    const writing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    const createSpill = SpillCache.create;
+    using _create = spyOn(SpillCache, "create").mockImplementation(
+      async (prefix, ext) => {
+        const spill = (await createSpill(prefix, ext))!;
+        if (ext === "out") {
+          const write = spill.file.write.bind(spill.file);
+          const close = spill.file.close.bind(spill.file);
+          spyOn(spill.file, "write").mockImplementation((async (
+            chunk: Uint8Array,
+            offset: number,
+            length: number
+          ) => {
+            writing.resolve();
+            await release.promise;
+            return write(chunk, offset, length);
+          }) as typeof spill.file.write);
+          spyOn(spill.file, "close").mockImplementation(async () => {
+            await close();
+            closed.resolve();
+          });
+        }
+        return spill;
+      }
     );
+    const run = await startBashCommand(
+      "echo done",
+      5000,
+      process.cwd(),
+      undefined,
+      clock
+    );
+    const pending = run.foreground(undefined);
     try {
-      await waitForFile(ready, 1000);
-      killAllActiveBashGroups("SIGTERM");
+      await writing.promise;
+      await until(() => clock.hasDelay(DRAIN_GRACE_MS), "drain grace", 1000);
+      clock.advance(DRAIN_GRACE_MS);
       const result = await pending;
-      expect(result.exitCode === null || result.exitCode !== 0).toBe(true);
-      await waitForNoProcess(processMarker, KILL_GRACE_MS + 500);
-      expect(await Bun.file(marker).exists()).toBe(false);
+      expect(result).toMatchObject({
+        kind: "settled",
+        result: {
+          exitCode: 0,
+          stdout: {
+            text: "done\n",
+            incomplete: true,
+            path: expect.any(String),
+          },
+        },
+      });
+      if (result.kind === "settled") {
+        expect(formatResult(result.result, 5000)).toContain(
+          "stdout log incomplete"
+        );
+      }
     } finally {
-      Bun.spawnSync({ cmd: ["rm", "-f", marker, ready] });
+      release.resolve();
+      await closed.promise;
+    }
+  });
+
+  test("closes the spool before a stalled retention touch", async () => {
+    const clock = manualClock();
+    const touching = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let stdout: FileHandle | undefined;
+    const create = SpillCache.create;
+    using _create = spyOn(SpillCache, "create").mockImplementation(
+      async (prefix, ext) => {
+        const spill = await create(prefix, ext);
+        if (ext === "out") {
+          stdout = spill?.file;
+        }
+        return spill;
+      }
+    );
+    const touch = StreamSpool.prototype.touch;
+    using _touch = spyOn(StreamSpool.prototype, "touch").mockImplementation(
+      async function (this: StreamSpool) {
+        if (this.path?.endsWith(".out")) {
+          touching.resolve();
+          await release.promise;
+        } else {
+          await touch.call(this);
+        }
+      }
+    );
+    const run = await startBashCommand(
+      "echo done",
+      5000,
+      process.cwd(),
+      undefined,
+      clock
+    );
+    const pending = run.foreground(undefined);
+    try {
+      await touching.promise;
+      expect(stdout?.fd).toBe(-1);
+      clock.advance(DRAIN_GRACE_MS);
+      expect(await pending).toMatchObject({
+        kind: "settled",
+        result: { stdout: { text: "done\n", path: null } },
+      });
+    } finally {
+      release.resolve();
+      await pending;
+    }
+  });
+
+  test("keeps both logs fresh during a quiet job and expires them after close", async () => {
+    const hour = 60 * 60 * 1000;
+    const clock = manualClock();
+    const run = await startBashCommand(
+      "exec sleep 60",
+      24 * hour,
+      process.cwd(),
+      undefined,
+      clock
+    );
+    const detached = await run.foreground(undefined, undefined, {
+      waitMs: 0,
+      accept: (job) => job,
+    });
+    if (detached.kind !== "detached") {
+      throw new Error("job did not detach");
+    }
+    const { stdoutPath, stderrPath, settled, stop } = detached.value;
+    const paths = [stdoutPath!, stderrPath!];
+    try {
+      const base = Date.now() - 2 * hour;
+      const beforeSweep = new Date(base - SpillCache.TTL_MS + 1.5 * hour);
+      await Promise.all(
+        paths.map((path) => utimes(path, beforeSweep, beforeSweep))
+      );
+      {
+        using _now = spyOn(Date, "now").mockImplementation(
+          () => base + clock.now()
+        );
+        clock.advance(hour);
+      }
+      await until(
+        async () =>
+          (await Promise.all(paths.map((path) => stat(path)))).every(
+            ({ mtimeMs }) => mtimeMs > beforeSweep.getTime()
+          ),
+        "both log heartbeats"
+      );
+      SpillCache.cleanup(SpillCache.dir(), base + 2 * hour);
+      expect(
+        await Promise.all(paths.map((path) => Bun.file(path).exists()))
+      ).toEqual([true, true]);
+      stop();
+      await settled;
+      const closedAt = Math.min(
+        ...(await Promise.all(paths.map((path) => stat(path)))).map(
+          ({ mtimeMs }) => mtimeMs
+        )
+      );
+      expect(closedAt).toBeGreaterThan(base + hour);
+      SpillCache.cleanup(SpillCache.dir(), closedAt + SpillCache.TTL_MS);
+      expect(
+        await Promise.all(paths.map((path) => Bun.file(path).exists()))
+      ).toEqual([true, true]);
+      const newest = Math.max(
+        ...(await Promise.all(paths.map((path) => stat(path)))).map(
+          ({ mtimeMs }) => mtimeMs
+        )
+      );
+      SpillCache.cleanup(SpillCache.dir(), newest + SpillCache.TTL_MS + 1);
+      expect(
+        await Promise.all(paths.map((path) => Bun.file(path).exists()))
+      ).toEqual([false, false]);
+    } finally {
+      stop();
+      await settled;
+    }
+  });
+
+  test("a log whose presence can't be checked is offered as unavailable, not removed", async () => {
+    const release = join(testPimHomeDir!, "release-unchecked-log");
+    const bytes = 32 * 1024;
+    const command = `head -c ${bytes} /dev/zero | tr '\\0' x; while [[ ! -f ${shellQuote(release)} ]]; do sleep .01; done; echo last`;
+    const run = await startBashCommand(command, 30_000, process.cwd());
+    const detached = await run.foreground(undefined, undefined, {
+      waitMs: 0,
+      accept: (job) => job,
+    });
+    if (detached.kind !== "detached") {
+      throw new Error("job did not detach");
+    }
+    const job = detached.value;
+    const stdoutPath = job.stdoutPath!;
+    const dir = dirname(stdoutPath);
+    try {
+      await until(
+        async () => (await stat(stdoutPath)).size >= bytes,
+        "stdout to reach the spool"
+      );
+      await chmod(dir, 0o000);
+      await Bun.write(release, "go");
+
+      const result = await job.settled;
+      expect(result.stdout).toMatchObject({ path: null, lost: "unavailable" });
+      const message = BashJob.of(command, job, 30_000).result(
+        { handle: "B1", jobId: "call" },
+        { stop: undefined, stillRunning: [], outcome: { ok: true, result } }
+      );
+      expect(message.content).toMatch(
+        /\[bash tool: stdout showing first .*; log unavailable\.\]/u
+      );
+      expect(message.content).toContain("[bash tool: stderr log unavailable.]");
+      expect(message.content).not.toContain("could not be saved");
+      expect(message.content).not.toContain(stdoutPath);
+    } finally {
+      await chmod(dir, 0o700);
+      job.stop();
+      await job.settled;
+    }
+  });
+
+  test("reports a swept log with just the captured preview", async () => {
+    const release = join(testPimHomeDir!, "release-swept-log");
+    const bytes = 32 * 1024;
+    const command = `echo first; head -c ${bytes} /dev/zero | tr '\\0' x; while [[ ! -f ${shellQuote(release)} ]]; do sleep .01; done; echo last; echo other >&2`;
+    const run = await startBashCommand(command, 30_000, process.cwd());
+    const detached = await run.foreground(undefined, undefined, {
+      waitMs: 0,
+      accept: (job) => job,
+    });
+    if (detached.kind !== "detached") {
+      throw new Error("job did not detach");
+    }
+    const job = detached.value;
+    const stdoutPath = job.stdoutPath!;
+    try {
+      await until(
+        async () => (await stat(stdoutPath)).size > bytes,
+        "stdout to reach the spool"
+      );
+      const old = new Date(Date.now() - SpillCache.TTL_MS - 1000);
+      await utimes(stdoutPath, old, old);
+      SpillCache.cleanup();
+      expect(await Bun.file(stdoutPath).exists()).toBe(false);
+      await Bun.write(release, "go");
+
+      const result = await job.settled;
+      expect(result.stdout).toMatchObject({ truncated: true, path: null });
+      expect(result.stderr.path).toBe(job.stderrPath);
+      const message = BashJob.of(command, job, 30_000).result(
+        { handle: "B1", jobId: "call" },
+        { stop: undefined, stillRunning: [], outcome: { ok: true, result } }
+      );
+      expect(message.content).toContain("stdout:\nfirst\n");
+      expect(message.content).toContain("last\n");
+      expect(message.content.length).toBeLessThan(bytes);
+      expect(message.content).toContain("log was removed");
+      expect(message.content).not.toContain(stdoutPath);
+      expect(message.content).toContain(`stderr log: ${job.stderrPath}`);
+      expect(message.details).toMatchObject({ stdout: { path: null } });
+    } finally {
+      job.stop();
+      await job.settled;
+    }
+  });
+
+  test("decodes a foreground PNG even when the cache cannot be written", async () => {
+    const cache = SpillCache.dir();
+    await rm(cache, { recursive: true, force: true });
+    await writeFile(cache, "not a directory");
+    try {
+      const source = join(testPimHomeDir!, "stdout.png");
+      await Bun.write(source, png(2, 3));
+      const result = await runBashCommand(
+        `cat ${shellQuote(source)}`,
+        5000,
+        undefined,
+        process.cwd()
+      );
+      expect(result).toMatchObject({
+        exitCode: 0,
+        stdoutSniffed: "image/png",
+        stdoutImage: {
+          width: 2,
+          height: 3,
+          mimeType: "image/png",
+        },
+      });
+      expect(formatResult(result, 5000)).not.toContain("could not be decoded");
+    } finally {
+      await rm(cache);
+    }
+  });
+
+  test("caps a spool even when the limit falls inside a chunk", async () => {
+    const spill = (await SpillCache.create("bash", "out"))!;
+    const spool = new StreamSpool(spill, 5);
+    try {
+      await spool.write(Buffer.from("abc"));
+      expect(spool.incomplete).toBe(false);
+      await spool.write(Buffer.from("defg"));
+      await spool.write(Buffer.from("hi"));
+    } finally {
+      await spool.close();
+    }
+    expect(spool.incomplete).toBe(true);
+    expect(await Bun.file(spill.path).text()).toBe("abcde");
+  });
+
+  test("keeps only previews when the cache cannot be written", async () => {
+    const cache = SpillCache.dir();
+    await rm(cache, { recursive: true, force: true });
+    await writeFile(cache, "not a directory");
+    try {
+      const r = await runBashCommand(
+        "head -c 1048576 /dev/zero | tr '\\0' X; echo final",
+        5000,
+        undefined,
+        process.cwd()
+      );
+      expect(r.exitCode).toBe(0);
+      expect(r.stdout).toMatchObject({
+        totalBytes: 1048582,
+        truncated: true,
+        path: null,
+        incomplete: true,
+      });
+      expect(r.stdout.text).toHaveLength(
+        STREAM_HEAD_BYTES +
+          STREAM_TAIL_BYTES +
+          "\n... 1032198 bytes truncated ...\n".length
+      );
+      expect(r.stdout.text.endsWith("final\n")).toBe(true);
+    } finally {
+      await rm(cache);
     }
   });
 
   test("spills full stdout to ~/.pim/cache when truncated", async () => {
-    const totalBytes = STREAM_HEAD_BYTES + STREAM_TAIL_BYTES + 4096;
+    const totalBytes = 32 * 1024 * 1024;
     const r = await runBashCommand(
       `head -c ${totalBytes} /dev/zero | tr '\\0' 'A'`,
       5000,
@@ -316,8 +678,10 @@ describe("runBashCommand (integration)", () => {
       const spillMode = (await stat(r.stdout.path!)).mode & 0o777;
       expect(cacheMode).toBe(0o700);
       expect(spillMode).toBe(0o600);
-      const spilled = await Bun.file(r.stdout.path!).text();
-      expect(spilled).toBe("A".repeat(totalBytes));
+      const file = Bun.file(r.stdout.path!);
+      expect(file.size).toBe(totalBytes);
+      expect(await file.slice(-8).text()).toBe("AAAAAAAA");
+      expect(r.stdout.text.length).toBeLessThan(17_000);
     } finally {
       if (r.stdout.path) {
         try {
@@ -366,4 +730,139 @@ describe("sniffStdoutImage", () => {
     expect(sniffStdoutImage(cap)).toBeNull();
     expect(cap.snapshot().truncated).toBe(true);
   });
+});
+
+function manualClock() {
+  let time = 0;
+  const tasks = new Map<() => void, number>();
+  return {
+    now: () => time,
+    after(ms: number, fn: () => void) {
+      tasks.set(fn, time + ms);
+      return () => {
+        tasks.delete(fn);
+      };
+    },
+    hasDelay(ms: number) {
+      return [...tasks.values()].includes(time + ms);
+    },
+    advance(ms: number) {
+      time += ms;
+      for (const [fn, at] of [...tasks].sort((a, b) => a[1] - b[1])) {
+        if (at <= time && tasks.delete(fn)) {
+          fn();
+        }
+      }
+    },
+  };
+}
+
+test.each(["exit", "deadline", "tie", "abort", "detached"])(
+  "atomic handoff: %s",
+  async (reason) => {
+    const clock = manualClock();
+    const ctrl = new AbortController();
+    const ready = join(testPimHomeDir!, `ready-${reason}`);
+    const run = await startBashCommand(
+      reason === "exit"
+        ? "echo done"
+        : `touch ${shellQuote(ready)}; exec sleep 60`,
+      reason === "deadline" ? 10 : reason === "tie" ? 30 : 40,
+      process.cwd(),
+      ctrl.signal,
+      clock
+    );
+    let accepted = 0;
+    const pending = run.foreground(ctrl.signal, undefined, {
+      waitMs: 30,
+      accept(job) {
+        accepted++;
+        ctrl.abort();
+        return job;
+      },
+    });
+    if (reason !== "exit") {
+      await waitForFile(ready, 3000);
+      if (reason === "abort") {
+        ctrl.abort();
+      }
+      clock.advance(30);
+    }
+    const result = await pending;
+    if (reason === "detached" && result.kind === "detached") {
+      expect(accepted).toBe(1);
+      clock.advance(10);
+      expect(await result.value.settled).toMatchObject({
+        timedOut: true,
+        aborted: false,
+      });
+    } else {
+      expect(reason).not.toBe("detached");
+      expect(accepted).toBe(0);
+      expect(result).toMatchObject({
+        kind: "settled",
+        result: {
+          timedOut: reason === "deadline" || reason === "tie",
+          aborted: reason === "abort",
+        },
+      });
+    }
+  }
+);
+
+test.each(["off", ...(capped ? ["128M"] : [])])(
+  "detached group survives handoff and is cleaned up when its leader exits (MemoryMax %s)",
+  async (limit) => {
+    await withMemoryLimit(limit, async () => {
+      const marker = `pim-bash-orphan-${Bun.randomUUIDv7()}`;
+      const ready = join(testPimHomeDir!, marker);
+      const release = join(testPimHomeDir!, `${marker}-release`);
+      const run = await startBashCommand(
+        `bash -c ${shellQuote(`trap '' TERM; echo ready > ${shellQuote(ready)}; exec -a ${marker} sleep 60`)} & while [[ ! -f ${shellQuote(release)} ]]; do sleep .01; done; echo finished`,
+        10_000,
+        process.cwd()
+      );
+      const detached = await run.foreground(undefined, undefined, {
+        waitMs: 0,
+        accept: (job) => job,
+      });
+      if (detached.kind !== "detached") {
+        throw new Error("job did not detach");
+      }
+      try {
+        await waitForFile(ready, 3000);
+        const group = Bun.spawnSync([
+          "pgrep",
+          "-g",
+          String(detached.value.pgid),
+          "-f",
+          marker,
+        ]);
+        expect(group.exitCode).toBe(0);
+        await Bun.write(release, "go");
+        const result = await detached.value.settled;
+        expect(result.stdout.text.trim()).toBe("finished");
+        await waitForNoProcess(marker, 1000);
+      } finally {
+        detached.value.stop();
+        await detached.value.settled;
+      }
+    });
+  },
+  10_000
+);
+
+test("settling inside registry admission does not undo a successful handoff", async () => {
+  const run = await startBashCommand("exec sleep 60", 10_000, process.cwd());
+  const result = await run.foreground(undefined, undefined, {
+    waitMs: 0,
+    accept(job) {
+      job.stop();
+      return job;
+    },
+  });
+  expect(result.kind).toBe("detached");
+  if (result.kind === "detached") {
+    expect(await result.value.settled).toMatchObject({ aborted: true });
+  }
 });

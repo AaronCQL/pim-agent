@@ -24,7 +24,7 @@ export const subagentSchema = Type.Object({
   id: Type.Optional(
     Type.String({
       minLength: 1,
-      description: "status/stop/steer: the job's handle spawn returned (j1).",
+      description: "status/stop/steer: the job's handle spawn returned (S1).",
     })
   ),
   message: Type.Optional(

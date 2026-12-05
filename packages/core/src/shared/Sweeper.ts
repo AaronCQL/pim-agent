@@ -1,5 +1,3 @@
-import { Shutdown } from "./Shutdown";
-
 const installed = new Set<() => void>();
 
 function install(options: {
@@ -16,7 +14,6 @@ function install(options: {
   setInterval(() => {
     cleanup();
   }, intervalMs).unref?.();
-  Shutdown.onExit(cleanup);
 }
 
 export const Sweeper = { install };

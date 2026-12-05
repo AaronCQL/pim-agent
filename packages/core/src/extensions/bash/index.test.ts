@@ -7,22 +7,31 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Jobs } from "../../jobs/Jobs";
 import { usePimHome } from "../../shared/fixtures/home";
 import { PNG_MAGIC, png } from "../../shared/fixtures/images";
 import registerBash from "./index";
 import { MemoryCap } from "./MemoryCap";
 import { runBashCommand } from "./run";
-import type { BashDetails, BashLiveDetails } from "./schema";
+import {
+  JOB_TIMEOUT_MS,
+  WAIT_MS,
+  type BashDetails,
+  type BashLiveDetails,
+} from "./schema";
 
 const home = usePimHome("pim-bash-index-");
 
-function registeredTool(): ToolDefinition {
+function registeredTool(jobs?: Jobs): ToolDefinition {
   let tool: ToolDefinition | undefined;
-  registerBash({
-    registerTool(def: ToolDefinition): void {
-      tool = def;
-    },
-  } as unknown as ExtensionAPI);
+  registerBash(
+    {
+      registerTool(def: ToolDefinition): void {
+        tool = def;
+      },
+    } as unknown as ExtensionAPI,
+    jobs
+  );
 
   if (tool === undefined) {
     throw new Error("bash tool was not registered");
@@ -209,11 +218,16 @@ test.each(["timeout", "abort", "rejection"])(
     const controller = new AbortController();
     const proc = {
       stdout: stdout.readable,
-      exitCode: 0,
+      pid: 12345,
+      exitCode: null,
+      signalCode: null,
       exited: exited.promise,
     } as unknown as ReturnType<typeof Bun.spawn>;
     const scope = spyOn(MemoryCap, "scope").mockResolvedValue(null);
     const spawn = spyOn(Bun, "spawn").mockReturnValue(proc);
+    const kill = spyOn(process, "kill").mockImplementation(() => {
+      throw new Error("no process group");
+    });
     try {
       const updates: BashLiveDetails[] = [];
       const final = runBashCommand(
@@ -235,9 +249,6 @@ test.each(["timeout", "abort", "rejection"])(
           controller.abort();
         }
         advance(1);
-        if (end === "timeout") {
-          expect(jest.getTimerCount()).toBe(0);
-        }
         expect(updates).toHaveLength(0);
         await writer.write(Buffer.from("late\n"));
         advance(500);
@@ -252,6 +263,7 @@ test.each(["timeout", "abort", "rejection"])(
       advance(1000);
       expect(updates).toHaveLength(0);
     } finally {
+      kill.mockRestore();
       spawn.mockRestore();
       scope.mockRestore();
       clock.mockRestore();
@@ -285,7 +297,7 @@ test("exit wins when abort follows in a microtask, without signalling the group"
     exited.resolve(0);
     queueMicrotask(() => controller.abort());
     await writer.close();
-    expect(await final).toMatchObject({ exitCode: 0, aborted: true });
+    expect(await final).toMatchObject({ exitCode: 0, aborted: false });
     expect(kill).not.toHaveBeenCalled();
   } finally {
     kill.mockRestore();
@@ -463,4 +475,189 @@ describe("bash tool on stdout that is a picture", () => {
     );
     expect(result.details?.image).toBeUndefined();
   });
+});
+
+const SESSION = "bash-parent";
+
+function jobsContext(): ExtensionToolContext {
+  return {
+    cwd: home.path,
+    sessionManager: { getSessionId: () => SESSION, getEntries: () => [] },
+  } as unknown as ExtensionToolContext;
+}
+
+test("background is only in the hosted schema and the timeout matches the timer limit", () => {
+  const sync = registeredTool().prepareArguments!;
+  const hosted = registeredTool(new Jobs()).prepareArguments!;
+  expect(() => sync({ command: "echo hi", background: true })).toThrow(
+    "background"
+  );
+  expect(
+    hosted({ command: "echo hi", background: true, timeoutMs: 2 ** 31 - 1 })
+  ).toMatchObject({ background: true });
+  expect(() => hosted({ command: "echo hi", timeoutMs: 2 ** 31 })).toThrow(
+    "timeoutMs"
+  );
+});
+
+test.each([
+  {
+    label: "hosted default",
+    command: "printf hi",
+    host: true,
+    wait: WAIT_MS,
+    deadline: JOB_TIMEOUT_MS,
+  },
+  {
+    label: "unhosted default",
+    command: "printf hi",
+    host: false,
+    wait: WAIT_MS,
+    deadline: WAIT_MS,
+  },
+  {
+    label: "sleep default",
+    command: "  sleep 60; echo hi",
+    host: true,
+    wait: WAIT_MS,
+    deadline: WAIT_MS,
+  },
+  {
+    label: "sleep not promoted",
+    command: "sleep 60; echo hi",
+    host: true,
+    wait: WAIT_MS,
+    deadline: WAIT_MS + 500,
+    explicitTimeout: true,
+  },
+  {
+    label: "explicit sleep detach",
+    command: "sleep 60",
+    host: true,
+    wait: 0,
+    deadline: WAIT_MS,
+    background: true,
+  },
+])(
+  "$label has the expected wait and kill deadline",
+  async ({ command, host, wait, deadline, explicitTimeout, background }) => {
+    const nextTurn = setImmediate;
+    jest.useFakeTimers();
+    let now = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    const jobs = host ? new Jobs() : undefined;
+    const exited = Promise.withResolvers<number>();
+    const spawned = Promise.withResolvers<void>();
+    const proc = {
+      pid: 12345,
+      exited: exited.promise,
+      exitCode: null,
+      signalCode: null as string | null,
+    };
+    const scope = spyOn(MemoryCap, "scope").mockResolvedValue(null);
+    const spawn = spyOn(Bun, "spawn").mockImplementation(() => {
+      spawned.resolve();
+      return proc as unknown as ReturnType<typeof Bun.spawn>;
+    });
+    const kill = spyOn(process, "kill").mockImplementation((_pid, sig) => {
+      if (sig === 0 && !proc.signalCode) {
+        return true;
+      }
+      if (sig === "SIGTERM" && !proc.signalCode) {
+        proc.signalCode = sig;
+        exited.resolve(143);
+        return true;
+      }
+      throw new Error("no process group");
+    });
+    function advance(to: number): void {
+      const elapsed = to - now;
+      now = to;
+      jest.advanceTimersByTime(elapsed);
+    }
+    try {
+      const tool = registeredTool(jobs);
+      const final = tool
+        .execute(
+          "call",
+          {
+            command,
+            ...(explicitTimeout ? { timeoutMs: deadline } : {}),
+            ...(background ? { background } : {}),
+          },
+          undefined,
+          undefined,
+          jobsContext()
+        )
+        .catch((error: unknown) => error);
+      await spawned.promise;
+      await new Promise<void>((resolve) => nextTurn(resolve));
+      advance(wait);
+      if (wait < deadline && !explicitTimeout) {
+        expect(await final).toMatchObject({
+          details: { action: "spawn", handle: "B1" },
+        });
+        expect(jobs?.count(SESSION, "bash")).toBe(1);
+        advance(deadline);
+        await new Promise<void>((resolve) => nextTurn(resolve));
+        await jobs!.stopEverything();
+        expect(
+          jobs!.due(SESSION, () => "due")[0]?.message.details
+        ).toMatchObject({ state: "timed out" });
+      } else {
+        expect(jobs?.count(SESSION, "bash") ?? 0).toBe(0);
+        advance(deadline);
+        expect(await final).toBeInstanceOf(Error);
+        expect(String(await final)).toContain(
+          `Timed out after ${deadline} ms.`
+        );
+      }
+    } finally {
+      kill.mockRestore();
+      spawn.mockRestore();
+      scope.mockRestore();
+      clock.mockRestore();
+      jest.useRealTimers();
+    }
+  }
+);
+
+test("a ninth bash call stays in the foreground even when asked to detach", async () => {
+  const jobs = new Jobs();
+  try {
+    for (let i = 0; i < 8; i++) {
+      const done = Promise.withResolvers<void>();
+      jobs.spawn(SESSION, {
+        callId: `existing-${i}`,
+        lastHandle: i,
+        start: () => ({
+          kind: "bash",
+          title: "held",
+          settled: done.promise,
+          stop: () => done.resolve(),
+          detail: () => "",
+          result: (details) => ({
+            customType: "bash_result",
+            content: "done",
+            display: true,
+            details,
+          }),
+        }),
+      });
+    }
+    const tool = registeredTool(jobs);
+    const result = await tool.execute(
+      "ninth",
+      { command: "echo foreground", background: true },
+      undefined,
+      undefined,
+      jobsContext()
+    );
+    expect(result.content).toEqual([
+      { type: "text", text: "Exit code: 0\nstdout:\nforeground" },
+    ]);
+    expect(jobs.count(SESSION, "bash")).toBe(8);
+  } finally {
+    await jobs.stopEverything();
+  }
 });

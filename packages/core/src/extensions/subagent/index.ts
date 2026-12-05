@@ -20,7 +20,7 @@ import {
   type SubagentInput,
   type SubagentToolDetails,
 } from "./schema";
-import { LongCache } from "./LongCache";
+import { WAIT_HINT } from "../../jobs/waitHint";
 import { SubagentChoice } from "./SubagentChoice";
 import { SubagentReconcile } from "./SubagentReconcile";
 import { SubagentResult } from "./SubagentResult";
@@ -50,12 +50,9 @@ const SYNC_DESCRIPTION =
   "Multiple calls in one turn run in parallel. " +
   SHARED;
 
-const WAIT_HINT =
-  "To wait for it, end this turn: the job keeps running, and its result arrives on its own, starting a new turn if the session is idle. Don't sleep or call status to wait.";
-
 const ASYNC_DESCRIPTION =
   "Run tasks in background subagents, each with a fresh context. " +
-  "A spawn returns a handle (j1) at once; its result arrives later as a subagent_result message that wakes you. " +
+  "A spawn returns a handle (S1) at once; its result arrives later as a subagent_result message that wakes you. " +
   SHARED;
 
 function text(value: string): Result["content"] {
@@ -134,7 +131,7 @@ async function stop(
       "stop",
       "id",
       "the job to stop",
-      '{"action":"stop","id":"j1","reason":"no longer needed"}'
+      '{"action":"stop","id":"S1","reason":"no longer needed"}'
     );
   }
   if (input.reason === undefined) {
@@ -175,7 +172,7 @@ async function steer(
       "steer",
       "id",
       "the job to steer",
-      '{"action":"steer","id":"j1","message":"..."}'
+      '{"action":"steer","id":"S1","message":"..."}'
     );
   }
   if (input.message === undefined) {
@@ -242,7 +239,7 @@ export default function (options: SubagentOptions = {}): ExtensionFactory {
       }
       const job = jobs.spawn(ctx.sessionManager.getSessionId(), {
         callId,
-        lastHandle: Jobs.lastHandle(entries),
+        lastHandle: Jobs.lastHandle(entries, "subagent"),
         start: (onChange) =>
           SubagentWorker.of(
             prompt,
@@ -295,20 +292,5 @@ export default function (options: SubagentOptions = {}): ExtensionFactory {
       },
       toViewModel: subagentView,
     });
-
-    if (jobs === undefined) {
-      return;
-    }
-
-    pi.on("before_provider_request", (event, ctx) =>
-      ctx.model !== undefined &&
-      LongCache.supports(ctx.model) &&
-      jobs.hasRunning(
-        ctx.sessionManager.getSessionId(),
-        SubagentWorker.scope.kind
-      )
-        ? LongCache.extend(event.payload)
-        : undefined
-    );
   };
 }

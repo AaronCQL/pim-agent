@@ -656,8 +656,8 @@ describe("widget", () => {
     const child = await harness.spawn("call-1");
 
     expect(plain(harness.widget())).toEqual([
-      " 1 subagent job · escape to stop",
-      row("j1: 0 turns ⬝ $0.00", "0s"),
+      " 1 job · escape to stop",
+      row("S1: 0 turns ⬝ $0.00", "0s"),
     ]);
     expect(harness.ticking()).toBe(1);
 
@@ -667,7 +667,7 @@ describe("widget", () => {
 
     expect(harness.renders()).toBe(before + 1);
     expect(plain(harness.widget())[1]).toBe(
-      row("j1: 0 turns ⬝ $0.00", "1m 1s")
+      row("S1: 0 turns ⬝ $0.00", "1m 1s")
     );
 
     child.finish("all good");
@@ -690,7 +690,7 @@ describe("widget", () => {
     });
 
     expect(harness.renders()).toBeGreaterThan(before);
-    expect(plain(harness.widget())[1]).toBe(row("j1: 1 turn ⬝ $0.12", "0s"));
+    expect(plain(harness.widget())[1]).toBe(row("S1: 1 turn ⬝ $0.12", "0s"));
   });
 
   test("shows jobs that were already running when the session opens", async () => {
@@ -770,7 +770,7 @@ describe("idle Escape", () => {
     await harness.delivered();
 
     expect(child.abortCalls).toBe(1);
-    expect(harness.notifications).toEqual(["Stopped 1 subagent job."]);
+    expect(harness.notifications).toEqual(["Stopped 1 job."]);
     expect(harness.sent).toEqual([
       { session: "s1", jobId: "call-1", wake: false },
     ]);
@@ -853,7 +853,7 @@ describe("idle Escape", () => {
     await until(() => harness.notifications.length === 1, "the notice");
 
     expect(harness.notifications).toEqual([
-      "Could not stop the subagent jobs: boom",
+      "Could not stop the background jobs: boom",
     ]);
   });
 
@@ -888,7 +888,7 @@ describe("mid-turn Escape", () => {
     await harness.delivered();
 
     expect(child.abortCalls).toBe(1);
-    expect(harness.notifications).toEqual(["Stopped 1 subagent job."]);
+    expect(harness.notifications).toEqual(["Stopped 1 job."]);
     expect(harness.sent).toEqual([
       { session: "s1", jobId: "call-1", wake: false },
     ]);
@@ -1027,7 +1027,7 @@ describe("result message", () => {
     const collapsed = await render(message, false);
     const expanded = await render(message, true);
 
-    expect(collapsed[0]).toBe(" ▪ Subagent: j1 ⬝ 1 turn ⬝ $0.00");
+    expect(collapsed[0]).toBe(" ▪ Subagent: S1 ⬝ 1 turn ⬝ $0.00");
     expect(collapsed.join("\n")).not.toContain("The auth module is sound.");
     expect(expanded.join("\n")).toContain("Audit the auth module");
     expect(expanded.join("\n")).toContain("The auth module is sound.");
@@ -1078,7 +1078,7 @@ describe("context notice", () => {
     expect(harness.entries()).toMatchObject([
       { customType: "subagent_notice", details: { jobId: "call-1" } },
     ]);
-    expect(plain(harness.widget())[0]).toBe(" 1 subagent job · escape to stop");
+    expect(plain(harness.widget())[0]).toBe(" 1 job · escape to stop");
 
     child.finish("all good");
     await until(() => harness.sent.length === 2, "the result");

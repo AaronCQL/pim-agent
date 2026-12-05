@@ -246,7 +246,7 @@ describe("subagent tool, in the background", () => {
 
     expect(jobs.list(PARENT).map((job) => job.id)).toEqual(["call-1"]);
     expect(textOf(list)).toBe(
-      "1 subagent job running:\n- j1 · 0s · 0 turns · $0.00 · task call-1"
+      "1 subagent job running:\n- S1 · 0s · 0 turns · $0.00 · task call-1"
     );
     session.finish("found it");
     await until(() => delivered.length === 1, "the result");
@@ -259,12 +259,12 @@ describe("subagent tool, in the background", () => {
     const result = await call("call-1", { action: "spawn", prompt: "task" });
 
     expect(textOf(result)).toBe(
-      "Started job j1. To wait for it, end this turn: the job keeps running, and its result arrives on its own, starting a new turn if the session is idle. Don't sleep or call status to wait."
+      "Started job S1. To wait for it, end this turn: the job keeps running, and its result arrives on its own, starting a new turn if the session is idle. Don't sleep or poll to wait."
     );
     expect(result.details).toEqual({
       action: "spawn",
       jobId: "call-1",
-      handle: "j1",
+      handle: "S1",
       prompt: "task",
       owner: { pid: process.pid, hostname: hostname() },
     });
@@ -287,7 +287,7 @@ describe("subagent tool, in the background", () => {
       action: "spawn",
       prompt: "task",
     });
-    expect(result.details).toMatchObject({ handle: "j8" });
+    expect(result.details).toMatchObject({ handle: "S8" });
     await jobs.stopAll(PARENT, { by: "user" });
   });
 
@@ -303,8 +303,8 @@ describe("subagent tool, in the background", () => {
     expect(textOf(listed)).toBe(
       [
         "2 subagent jobs running:",
-        "- j1 · 0s · 0 turns · $0.00 · task a",
-        "- j2 · 0s · 0 turns · $0.00 · task b",
+        "- S1 · 0s · 0 turns · $0.00 · task a",
+        "- S2 · 0s · 0 turns · $0.00 · task b",
       ].join("\n")
     );
     expect(listed.details).toMatchObject({ action: "status" });
@@ -334,23 +334,23 @@ describe("subagent tool, in the background", () => {
     ]);
 
     const extendedView = {
-      ...jobs.resolve(PARENT, "j2"),
+      ...jobs.resolve(PARENT, "S2"),
       contextTokens: 200,
       contextWindow: 1_000,
       extra: "live only",
     };
     using _resolve = spyOn(jobs, "resolve").mockReturnValueOnce(extendedView);
-    const detailed = await call("s2", { action: "status", id: "j2" });
+    const detailed = await call("s2", { action: "status", id: "S2" });
     expect(textOf(detailed)).toStartWith(
-      "Job j2: running for 0s, 0 turns, $0.00\nPrompt: task b"
+      "Job S2: running for 0s, 0 turns, $0.00\nPrompt: task b"
     );
     expect(JSON.parse(JSON.stringify(detailed.details))).toEqual({
       action: "status",
-      id: "j2",
+      id: "S2",
       jobs: [
         {
           id: "b",
-          handle: "j2",
+          handle: "S2",
           title: "task b",
           startedAt: 1_000,
           turns: 0,
@@ -361,10 +361,10 @@ describe("subagent tool, in the background", () => {
       ],
     });
     expect(textOf(await call("s3", { action: "status", id: "a" }))).toStartWith(
-      "Job j1: running for"
+      "Job S1: running for"
     );
-    await expect(call("s4", { action: "status", id: "j9" })).rejects.toThrow(
-      'No running subagent job with handle or id "j9"'
+    await expect(call("s4", { action: "status", id: "S9" })).rejects.toThrow(
+      'No running subagent job with handle or id "S9"'
     );
     await jobs.stopAll(PARENT, { by: "user" });
   });
@@ -379,12 +379,12 @@ describe("subagent tool, in the background", () => {
 
     const result = await call("s1", {
       action: "stop",
-      id: "j1",
+      id: "S1",
       reason: "wrong approach",
     });
 
     expect(textOf(result)).toStartWith(
-      "[subagent job j1 stopped by agent: wrong approach]\nPartial output:\nso far"
+      "[subagent job S1 stopped by agent: wrong approach]\nPartial output:\nso far"
     );
     expect(result.details).toMatchObject({
       action: "stop",
@@ -401,7 +401,7 @@ describe("subagent tool, in the background", () => {
 
     const result = await call("call-1", { prompt: "task" });
 
-    expect(result.details).toMatchObject({ action: "spawn", handle: "j1" });
+    expect(result.details).toMatchObject({ action: "spawn", handle: "S1" });
     await jobs.stopAll(PARENT, { by: "user" });
   });
 
@@ -411,12 +411,12 @@ describe("subagent tool, in the background", () => {
 
     const result = await call("s1", {
       action: "steer",
-      id: "j1",
+      id: "S1",
       message: "skip docs",
     });
 
     expect(textOf(result)).toBe(
-      "Sent to job j1; it reads it before its next step."
+      "Sent to job S1; it reads it before its next step."
     );
     expect(result.details).toEqual({
       action: "steer",
@@ -489,7 +489,7 @@ describe("subagent prompt cache", () => {
     expect(await request()).toBeUndefined();
   });
 
-  test("non-subagent jobs neither extend the cache nor surface in subagent actions", async () => {
+  test("bash jobs extend the shared cache but do not surface in subagent actions", async () => {
     const { call, ctx, emit, jobs } = withJobs();
     Object.assign(ctx, { model: { api: "anthropic-messages" } });
     const settled = Promise.withResolvers<void>();
@@ -511,7 +511,9 @@ describe("subagent prompt cache", () => {
       }),
     });
 
-    expect(await emit("before_provider_request", { payload })).toBeUndefined();
+    expect(await emit("before_provider_request", { payload })).toEqual(
+      extended
+    );
     expect(textOf(await call("status", { action: "status" }))).toBe(
       "No subagent jobs are running."
     );
@@ -520,7 +522,7 @@ describe("subagent prompt cache", () => {
       { action: "stop", reason: "done" },
       { action: "steer", message: "go" },
     ]) {
-      await expect(call("action", { ...input, id: "j1" })).rejects.toThrow(
+      await expect(call("action", { ...input, id: "B1" })).rejects.toThrow(
         "No running subagent job"
       );
     }
@@ -574,8 +576,8 @@ describe("subagent delivery at turn boundaries", () => {
           customType: "subagent_result",
           display: true,
           content:
-            "[subagent job j1 done]\nthe answer\n\nNo other jobs running.",
-          details: { jobId: "call-1", handle: "j1", state: "done" },
+            "[subagent job S1 done]\nthe answer\n\nNo other jobs running.",
+          details: { jobId: "call-1", handle: "S1", state: "done" },
         },
       ],
       continue: true,
@@ -628,7 +630,7 @@ describe("subagent delivery at turn boundaries", () => {
   test("an agent stop leaves no result for the next turn boundary", async () => {
     const { boundary, call, spawn } = withJobs({ busy: () => true });
     await spawn("call-1");
-    await call("s1", { action: "stop", id: "j1", reason: "enough" });
+    await call("s1", { action: "stop", id: "S1", reason: "enough" });
 
     const proposal = await boundary("turn_end");
 
@@ -679,9 +681,9 @@ describe("subagent context notice", () => {
           customType: "subagent_notice",
           display: true,
           content: expect.stringContaining(
-            "[subagent job j1 at 41% context, still running]\n1 turn · $0.00 · 41.0%/100K · 0s\n"
+            "[subagent job S1 at 41% context, still running]\n1 turn · $0.00 · 41.0%/100K · 0s\n"
           ),
-          details: { jobId: "call-1", handle: "j1", contextTokens: 41_000 },
+          details: { jobId: "call-1", handle: "S1", contextTokens: 41_000 },
         },
       ],
       continue: true,
@@ -707,7 +709,7 @@ describe("subagent context notice", () => {
     await until(() => noticed.length === 1, "the notice");
 
     expect(noticed[0]?.wake).toBe(true);
-    expect(noticed[0]?.notice.details.handle).toBe("j1");
+    expect(noticed[0]?.notice.details.handle).toBe("S1");
     await emit("session_start", { reason: "reload" });
     await emit("session_tree");
     session.fill(60_000);
@@ -899,6 +901,22 @@ describe("subagent reconcile", () => {
     await until(() => answers(branch, "lost") === 1, "the lost result");
 
     expect(answers(branch, "live")).toBe(1);
+  });
+
+  test("does not recover an answered spawn shared with a sibling branch", async () => {
+    const { ctx, branch, elsewhere, jobs } = withJobs();
+    branch.push(spawnEntry("shared"));
+    elsewhere.push({
+      type: "custom_message",
+      customType: "subagent_result",
+      details: { jobId: "shared" },
+    });
+    await writeLog("shared", [assistant(["done"])]);
+    using recover = spyOn(jobs, "recover");
+
+    await SubagentReconcile.run(jobs, ctx.sessionManager);
+
+    expect(recover).not.toHaveBeenCalled();
   });
 
   test("reconciles a lost job once, however often it runs", async () => {

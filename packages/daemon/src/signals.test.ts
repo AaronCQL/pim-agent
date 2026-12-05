@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { runScript } from "#core/shared/fixtures/script";
 import { Proc } from "#core/shared/Proc";
+import { SpillCache } from "#core/shared/SpillCache";
 import { until } from "#core/shared/fixtures/wait";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "signalled.ts");
@@ -50,10 +51,14 @@ test("SIGTERM stops every surface, then kills running bash commands, then exits 
   await until(() => !Proc.isAlive(sleep), "the bash command to be killed");
 });
 
-test("a second signal while stopping exits at once, still killing bash commands", async () => {
+test("a second signal kills bash commands without an exit cache sweep", async () => {
   const daemon = runScript(FIXTURE, [home, "hang"]);
   await daemon.printed("ready");
   const sleep = await sleepPid();
+  const spill = join(home, "cache", `bash-${Bun.randomUUIDv7()}.out`);
+  await Bun.write(spill, "stale");
+  const old = new Date(Date.now() - SpillCache.TTL_MS - 1000);
+  await utimes(spill, old, old);
 
   process.kill(daemon.pid, "SIGTERM");
   await daemon.printed("surface stopping");
@@ -61,4 +66,5 @@ test("a second signal while stopping exits at once, still killing bash commands"
 
   expect(await daemon.exited).toBe(130);
   await until(() => !Proc.isAlive(sleep), "the bash command to be killed");
+  expect(await Bun.file(spill).exists()).toBe(true);
 });

@@ -860,7 +860,7 @@ describe("background subagent jobs", () => {
 
     expect(await results()).toMatchObject([{ jobId: "call-1", state: "done" }]);
     expect(JSON.stringify(requests[1]?.messages)).toContain(
-      "[subagent job j1 done]\\nthe answer"
+      "[subagent job S1 done]\\nthe answer"
     );
     await until(async () => !(await leaseExists()), "the lease to free");
     expect(host.isStreaming).toBe(false);

@@ -14,6 +14,7 @@ import { join } from "node:path";
 
 import { JobSession } from "../../../jobs/JobSession";
 import type { Jobs } from "../../../jobs/Jobs";
+import { BashReconcile } from "../../bash/BashReconcile";
 import subagent from "../index";
 import { SubagentReconcile } from "../SubagentReconcile";
 import {
@@ -166,7 +167,7 @@ export async function startParent(options: {
     agentDir,
     settingsManager,
     extensionFactories: [
-      JobSession.extension(options.jobs, [SubagentReconcile]),
+      JobSession.extension(options.jobs, [SubagentReconcile, BashReconcile]),
       subagent({
         jobs: options.jobs,
         createSession: async (_parent, { callId }) => {

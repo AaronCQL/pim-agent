@@ -3,6 +3,7 @@ import { JobLine, type ContextUsage } from "./JobLine";
 import type { JobIdentity, JobUsage } from "./JobWorker";
 
 const SUBAGENT_RESULT = "subagent_result";
+const BASH_RESULT = "bash_result";
 const SUBAGENT_NOTICE = "subagent_notice";
 
 export type NoticeLevel = Exclude<
@@ -66,7 +67,7 @@ const kinds = [
     stopTool: "subagent",
   },
   {
-    customType: "bash_result",
+    customType: BASH_RESULT,
     kind: "bash",
     role: "result",
     spawnTool: "bash",
@@ -101,6 +102,7 @@ export type JobNoticeType = Extract<
 export const JobMessageKinds = {
   kinds: kinds as readonly Kind[],
   SUBAGENT_RESULT,
+  BASH_RESULT,
   SUBAGENT_NOTICE,
   subagentNotice,
   noticeLevel,

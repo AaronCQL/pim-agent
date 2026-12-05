@@ -792,6 +792,45 @@ describe("Telegram Renderer job results", () => {
     } as AgentSessionEvent;
   }
 
+  test("does not repeat a bash reply when finish retries after a failed final send", async () => {
+    const { api, renderer } = makeRenderer();
+    const send = api.sendRichMessage.bind(api);
+    using _send = spyOn(api, "sendRichMessage").mockImplementation(
+      (...args) => {
+        if (args[1].html === "<p>reply</p>") {
+          return Promise.reject(new Error("send failed"));
+        }
+        return send(...args);
+      }
+    );
+    renderer.handleEvent({
+      type: "entry_appended",
+      entry: {
+        type: "custom_message",
+        id: "e-1",
+        parentId: null,
+        timestamp: "",
+        customType: "bash_result",
+        display: true,
+        content: "[bash job B1 done]\noutput",
+        details: {
+          jobId: "call-1",
+          handle: "B1",
+          command: "make",
+          state: "done",
+        },
+      },
+    });
+
+    await expect(renderer.finish("reply", "ok")).rejects.toThrow("send failed");
+    await renderer.finish("send failed", "error");
+
+    expect(api.sent.map((msg) => msg.text)).toEqual([
+      "<pre>[bash job B1 done]\noutput</pre>",
+      "<p>send failed</p>",
+    ]);
+  });
+
   test("shows the result that woke the turn as one compact row", async () => {
     const { api, renderer } = makeRenderer();
 

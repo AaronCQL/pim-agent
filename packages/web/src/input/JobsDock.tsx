@@ -12,7 +12,7 @@ const UNFOLDED = 3;
 
 const TICK_MS = 1000;
 
-/** The session's running background subagents; a row opens its child log. */
+/** The session's running background jobs; a subagent row opens its child log. */
 export function JobsDock(props: { readonly store: SessionStore }) {
   return (
     <Show when={props.store.state.jobs.length > 0}>
@@ -35,7 +35,7 @@ function Dock(props: { readonly store: SessionStore }) {
 
   return (
     <section
-      aria-label="Background subagents"
+      aria-label="Background jobs"
       class="mb-2 overflow-hidden rounded-lg bg-neutral-900 text-sm text-neutral-350 ring-1 ring-neutral-750"
     >
       <Show when={folds()}>
@@ -49,7 +49,7 @@ function Dock(props: { readonly store: SessionStore }) {
         >
           <Spinner />
           <span class="min-w-0 flex-1 truncate">
-            {`${jobs().length} subagents running`}
+            {`${jobs().length} jobs running`}
           </span>
           <span class="shrink-0 tabular-nums text-neutral-400">
             {Format.formatElapsed(now() - jobs()[0]!.startedAt)}
@@ -73,6 +73,7 @@ function Dock(props: { readonly store: SessionStore }) {
           <For each={jobs()} keyed={(job: JobView) => job.id}>
             {(job) => (
               <JobRow
+                kind={job().kind}
                 line={JobLine.parts(job(), now())}
                 onOpen={
                   job().kind === "subagent"
@@ -91,6 +92,7 @@ function Dock(props: { readonly store: SessionStore }) {
 }
 
 function JobRow(props: {
+  readonly kind: JobView["kind"];
   readonly line: JobLineParts;
   readonly onOpen: (() => void) | undefined;
 }) {
@@ -106,17 +108,41 @@ function JobRow(props: {
         }}
       >
         <Spinner />
-        <span class="min-w-0 flex-1 truncate">
-          <span class="font-bold text-neutral-100">{props.line.handle}</span>
-          <span class="pr-1ch text-neutral-400">:</span>
-          <For each={props.line.stats}>
-            {(span, index) => (
-              <>
-                <Show when={index() > 0}>{JobLine.SEPARATOR}</Show>
-                <SpanText span={span} />
-              </>
-            )}
-          </For>
+        <span class="flex min-w-0 flex-1">
+          <span class="shrink-0">
+            <span class="font-bold text-neutral-100">{props.line.handle}</span>
+            <span class="pr-1ch text-neutral-400">:</span>
+          </span>
+          <span
+            class={{
+              "min-w-0 flex-1": true,
+              flex: props.kind === "bash",
+              truncate: props.kind !== "bash",
+            }}
+          >
+            <For each={props.line.stats}>
+              {(span, index) => (
+                <>
+                  <Show when={index() > 0}>
+                    <span class="shrink-0 whitespace-pre">
+                      {JobLine.SEPARATOR}
+                    </span>
+                  </Show>
+                  <span
+                    class={{
+                      "min-w-0 truncate": props.kind === "bash",
+                      "max-w-[50%] shrink-0":
+                        props.kind === "bash" &&
+                        index() === 0 &&
+                        props.line.stats.length > 1,
+                    }}
+                  >
+                    <SpanText span={span} />
+                  </span>
+                </>
+              )}
+            </For>
+          </span>
         </span>
         <span class="shrink-0 tabular-nums text-neutral-400">
           {props.line.elapsed}

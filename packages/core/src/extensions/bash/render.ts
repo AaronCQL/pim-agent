@@ -3,11 +3,17 @@ import { Renderer } from "../../shared/Renderer";
 import type { ToolViewInput } from "../../shared/Tools";
 import { Painting } from "../../view/Painting";
 import type { ToolView, ViewBlock } from "../../view/ViewBlock";
-import type { BashDetails, BashLiveDetails, bashSchema } from "./schema";
+import { BashJob, type BashSpawnDetails } from "./BashJob";
+import type {
+  BashDetails,
+  BashLiveDetails,
+  bashSchema,
+  syncBashSchema,
+} from "./schema";
 
 type BashViewInput = ToolViewInput<
-  typeof bashSchema,
-  BashDetails | BashLiveDetails
+  typeof bashSchema | typeof syncBashSchema,
+  BashDetails | BashLiveDetails | BashSpawnDetails
 >;
 
 export function bashView({ args, result, isPartial }: BashViewInput): ToolView {
@@ -52,4 +58,25 @@ export function bashView({ args, result, isPartial }: BashViewInput): ToolView {
 
 function commandTitle(command: unknown): string {
   return typeof command === "string" && command !== "" ? command : "...";
+}
+
+export function bashResultView(
+  details: NonNullable<ReturnType<typeof BashJob.resultDetails>>,
+  content: string
+): ToolView {
+  return {
+    label: "Bash",
+    ...(BashJob.isError(details.state) ? { labelTone: "error" as const } : {}),
+    icon: "terminal",
+    title: [
+      {
+        kind: "spans",
+        spans: [
+          { text: `${details.handle} ${details.state} · ` },
+          { text: details.command, code: true },
+        ],
+      },
+    ],
+    body: [{ kind: "text", text: content }],
+  };
 }

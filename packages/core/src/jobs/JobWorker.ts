@@ -34,9 +34,11 @@ export type JobStatus = JobIdentity & {
 export type JobWorker<T> = {
   readonly kind: JobKind;
   readonly title: string;
+  readonly startedAt?: number;
   readonly settled: Promise<T>;
   readonly stop: () => void | Promise<void>;
   readonly steer?: (message: string) => void | Promise<void>;
+  readonly latestLine?: () => string | undefined;
   readonly usage?: () => JobUsage;
   readonly detail: (status: JobStatus) => string;
   readonly result: (

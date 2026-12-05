@@ -1,5 +1,5 @@
 import { readdirSync, statSync, unlinkSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, open, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FsErrors } from "./FsErrors";
 import { Paths } from "./Paths";
@@ -40,6 +40,17 @@ async function write(
   return writeNamed(`${prefix}-${Bun.randomUUIDv7()}.${ext}`, data);
 }
 
+async function create(prefix: string, ext: string) {
+  const cacheDir = dir();
+  const path = join(cacheDir, `${prefix}-${Bun.randomUUIDv7()}.${ext}`);
+  try {
+    await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+    return { path, file: await open(path, "wx", 0o600) };
+  } catch {
+    return null;
+  }
+}
+
 function cleanup(cacheDir = dir(), now = Date.now()): void {
   let entries: string[];
   try {
@@ -72,6 +83,7 @@ export const SpillCache = {
   dir,
   write,
   writeNamed,
+  create,
   cleanup,
   installSweeper,
 };
