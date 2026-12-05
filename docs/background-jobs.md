@@ -26,6 +26,12 @@ Bash and subagents use the same `Jobs` registry. Handles tell the model what it 
 
 If a local owner is gone, reconciliation records an interrupted result pointing at the logs. This is not proof the command died; recovery never signals an old PGID. A fork keeps copied transcript entries but does not claim the source session's in-flight jobs.
 
-In the transcript, a bash job's rows read like a subagent's: `B1 ⬝ started ⬝ <command>`, then `B1 ⬝ <state unless done> ⬝ <run time> ⬝ <command>`, the command whole, as a foreground call shows it; the label is coloured only for failure (red) or a stop (amber), since blue marks subagents. Expanded, the result row shows the body a foreground call shows (exit code, then each stream), recorded as `output` in the result's details. PGID, log paths and the model's guidance stay in the model's text.
+A foreground call shows only its command while it runs: no live output on any surface. Its result is the body it expands to.
 
-The TUI and web jobs dock shows the command on one line and the elapsed time since launch. Bash has no watch modal. Telegram lists the command and elapsed time and sends a bounded reply for each completion in the chat thread.
+In the transcript, a bash job's rows read like a subagent's: `B1 ⬝ started ⬝ <command>`, then `B1 ⬝ <state unless done> ⬝ <run time> ⬝ <command>`, the command whole, as a foreground call shows it; the label is coloured only for failure (red) or a stop (amber), since blue marks subagents. The result records the body a foreground call shows (exit code, then each stream) as `output` in its details; the TUI expands to it. PGID, log paths and the model's guidance stay in the model's text.
+
+The TUI and web jobs dock shows the command on one line and the elapsed time since launch. Telegram lists the command and elapsed time and sends a bounded reply for each completion in the chat thread.
+
+## Watching a job's output (web)
+
+In the web, a bash job's started row, result row and dock row open a modal on its output. `watch_bash` names the job; the server finds its log paths in the session's own spawn record (never from the client) and reads only files directly in the spill cache. It sends the last 256 KiB of each log, from a line start, then polls every 500 ms while the socket isn't backed up and sends what was appended as `bash_output`; a log that grew by more than the window between polls, or shrank, starts over near its end. A client holds one watch, subagent or bash: opening either replaces the other. The client keeps at most 1 MiB per stream, strips ANSI escapes and lets a carriage return overwrite its line; stdout and stderr show as separate sections, since two logs can't recover their interleaving. Once the logs are swept, the modal says so and shows the result's stored body, if any. Polling, not a file watch: one `stat` per stream per tick is cheap, bounded by one watch per client, and works for jobs another process owns.

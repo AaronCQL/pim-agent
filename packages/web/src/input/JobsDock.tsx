@@ -12,7 +12,7 @@ const UNFOLDED = 3;
 
 const TICK_MS = 1000;
 
-/** The session's running background jobs; a subagent row opens its child log. */
+/** The session's running background jobs; a row opens the job's log. */
 export function JobsDock(props: { readonly store: SessionStore }) {
   return (
     <Show when={props.store.state.jobs.length > 0}>
@@ -74,13 +74,11 @@ function Dock(props: { readonly store: SessionStore }) {
             {(job) => (
               <JobRow
                 line={JobLine.parts(job(), now())}
-                onOpen={
-                  job().kind === "subagent"
-                    ? () => {
-                        void props.store.watch(job().id);
-                      }
-                    : undefined
-                }
+                onOpen={() => {
+                  void (job().kind === "subagent"
+                    ? props.store.watch(job().id)
+                    : props.store.watchBash(job().id));
+                }}
               />
             )}
           </For>
@@ -92,17 +90,16 @@ function Dock(props: { readonly store: SessionStore }) {
 
 function JobRow(props: {
   readonly line: JobLineParts;
-  readonly onOpen: (() => void) | undefined;
+  readonly onOpen: () => void;
 }) {
   return (
     <li>
       <button
         type="button"
-        aria-haspopup={props.onOpen === undefined ? undefined : "dialog"}
-        disabled={props.onOpen === undefined}
+        aria-haspopup="dialog"
         class="flex w-full min-w-0 items-center gap-2 px-2.5 py-1 text-left hover:bg-neutral-850 hover:text-neutral-100"
         onClick={() => {
-          props.onOpen?.();
+          props.onOpen();
         }}
       >
         <Spinner />

@@ -5,6 +5,8 @@ import {
   type ServerEvent,
   type StreamEvent,
 } from "#protocol/ServerEvent";
+import type { BashJobLogs } from "#core/extensions/bash/BashJob";
+import { BashWatch } from "./BashWatch";
 import type { SessionProjection } from "./SessionProjection";
 
 export type AttachableStream = {
@@ -20,6 +22,11 @@ type SubagentWatch = {
   projection?: SessionProjection;
   cursor?: number;
   start: number | undefined;
+};
+
+type BashJobWatch = {
+  readonly jobId: string;
+  tail: BashWatch | undefined;
 };
 
 /** Buffered bytes before pausing; also the target bytes per batch. */
@@ -109,6 +116,7 @@ export class ClientConnection {
   private closed = false;
   private reading = true;
   private watch: SubagentWatch | undefined;
+  private bash: BashJobWatch | undefined;
 
   public constructor(ws: ServerWebSocket<undefined>) {
     this.ws = ws;
@@ -178,6 +186,7 @@ export class ClientConnection {
       return false;
     }
     const watch: SubagentWatch = { stream, callId, watchId, start: undefined };
+    this.stopBash();
     this.watch = watch;
     try {
       const projection = await open();
@@ -207,6 +216,53 @@ export class ClientConnection {
     if (this.watch?.callId === callId) {
       this.watch = undefined;
     }
+  }
+
+  /** Replaces any watch, subagent or bash. False when another watch replaced it while it opened. */
+  public async watchBash(
+    jobId: string,
+    watchId: string,
+    logs: BashJobLogs
+  ): Promise<boolean> {
+    this.watch = undefined;
+    this.stopBash();
+    const watch: BashJobWatch = { jobId, tail: undefined };
+    this.bash = watch;
+    let tail: BashWatch;
+    try {
+      tail = await BashWatch.start(
+        logs,
+        (output) => {
+          if (this.bash === watch) {
+            this.send({ type: "bash_output", jobId, watchId, ...output });
+          }
+        },
+        () => this.bash === watch && !this.paused && !this.closed
+      );
+    } catch (err) {
+      if (this.bash === watch) {
+        this.bash = undefined;
+      }
+      throw err;
+    }
+    if (this.bash !== watch) {
+      tail.stop();
+      return false;
+    }
+    watch.tail = tail;
+    return true;
+  }
+
+  /** Closes the bash watch if its job id matches. */
+  public unwatchBash(jobId: string): void {
+    if (this.bash?.jobId === jobId) {
+      this.stopBash();
+    }
+  }
+
+  private stopBash(): void {
+    this.bash?.tail?.stop();
+    this.bash = undefined;
   }
 
   /** For events outside the stream, e.g. command responses. */
@@ -255,6 +311,7 @@ export class ClientConnection {
     this.gate = undefined;
     this.needsSync = false;
     this.watch = undefined;
+    this.stopBash();
   }
 
   public close(): void {

@@ -15,6 +15,7 @@ export type LiveTool = {
   readonly isError: boolean;
   readonly isPartial: boolean;
   readonly child: SubagentChildView | undefined;
+  readonly bashJob?: string | undefined;
 };
 
 /** One assistant message of the in-flight turn. */
@@ -35,6 +36,41 @@ export type SubagentTranscript = {
   start: number | undefined;
   durable: DurableEvent[];
 };
+
+/** The bash job whose output the modal shows. */
+export type BashOutputView = {
+  readonly jobId: string;
+  watchId: string;
+  stdout: string;
+  stderr: string;
+  /** Earlier output is only in the log. */
+  trimmed: boolean;
+  /** The logs could not be read: swept, or never recorded. */
+  gone: boolean;
+};
+
+/** Characters held per stream; older output is dropped. */
+const HELD_CHARS = 1 << 20;
+
+/** Applies one `bash_output` frame: a restart replaces the stream, else it appends. */
+export function applyBashOutput(
+  watched: BashOutputView,
+  output: {
+    readonly stream: "stdout" | "stderr";
+    readonly text: string;
+    readonly from?: number;
+  }
+): void {
+  const held =
+    output.from === undefined
+      ? watched[output.stream] + output.text
+      : output.text;
+  if ((output.from ?? 0) > 0 || held.length > HELD_CHARS) {
+    watched.trimmed = true;
+  }
+  watched[output.stream] =
+    held.length > HELD_CHARS ? held.slice(-HELD_CHARS) : held;
+}
 
 /** A sent message not yet echoed back by the server. */
 export type PendingMessage = {
@@ -111,6 +147,7 @@ export function applyLive(target: LiveHolder, event: EphemeralEvent): void {
         isError: event.isError,
         isPartial: false,
         child: event.child,
+        bashJob: event.bashJob,
       });
       return;
     case "message_retire":

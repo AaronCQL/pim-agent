@@ -29,6 +29,7 @@ import { Skeleton } from "./transcript/Skeleton";
 import { Splash } from "./transcript/Splash";
 import { Jumps } from "./transcript/Jumps";
 import { createReader } from "./transcript/reader";
+import { BashModal } from "./transcript/BashModal";
 import { SubagentModal } from "./transcript/SubagentModal";
 import { Transcript } from "./transcript/Transcript";
 import { Topbar } from "./topbar/Topbar";
@@ -250,6 +251,9 @@ export function Shell(props: {
               onOpenSubagent={(callId) => {
                 void props.store.watch(callId);
               }}
+              onOpenBash={(jobId) => {
+                void props.store.watchBash(jobId);
+              }}
             />
           </Show>
         </Show>
@@ -413,6 +417,7 @@ export function Shell(props: {
             </div>
           </div>
           <SubagentModal store={props.store} />
+          <BashModal store={props.store} />
           <CommandModal store={props.store} />
           <SearchModal
             open={searching()}

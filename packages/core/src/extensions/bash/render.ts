@@ -3,25 +3,20 @@ import { Format } from "../../shared/Format";
 import { Renderer } from "../../shared/Renderer";
 import type { ToolViewInput } from "../../shared/Tools";
 import { Painting } from "../../view/Painting";
-import type { Span, Tone, ToolView, ViewBlock } from "../../view/ViewBlock";
+import type { Span, Tone, ToolView } from "../../view/ViewBlock";
 import type {
   BashJobState,
   BashResultDetails,
   BashSpawnDetails,
 } from "./BashJob";
-import type {
-  BashDetails,
-  BashLiveDetails,
-  bashSchema,
-  syncBashSchema,
-} from "./schema";
+import type { BashDetails, bashSchema, syncBashSchema } from "./schema";
 
 type BashViewInput = ToolViewInput<
   typeof bashSchema | typeof syncBashSchema,
-  BashDetails | BashLiveDetails | BashSpawnDetails
+  BashDetails | BashSpawnDetails
 >;
 
-export function bashView({ args, result, isPartial }: BashViewInput): ToolView {
+export function bashView({ args, result }: BashViewInput): ToolView {
   const command = commandTitle(args?.command);
   const details = result?.details;
   if (details && "action" in details) {
@@ -38,21 +33,6 @@ export function bashView({ args, result, isPartial }: BashViewInput): ToolView {
       },
     ],
   } as const satisfies ToolView;
-
-  if (isPartial && details && "live" in details) {
-    const { elapsedMs, lines } = details.live;
-    const summary: ViewBlock[] = [
-      {
-        kind: "text",
-        text: `Running · ${Format.formatElapsed(elapsedMs)}`,
-        tone: "muted",
-      },
-    ];
-    if (lines.length > 0) {
-      summary.push({ kind: "text", text: lines.join("\n") });
-    }
-    return { ...view, summary };
-  }
 
   const image = details && "image" in details ? details.image : undefined;
   return {

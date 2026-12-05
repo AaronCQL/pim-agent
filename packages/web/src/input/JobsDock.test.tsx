@@ -149,27 +149,6 @@ test("a job's context turns amber past 40% and red from 70%", () => {
   expect(host.textContent).not.toContain("⚠");
 });
 
-test("a non-subagent row is visible but cannot open a subagent watch", () => {
-  const { store } = connected();
-  feed(
-    store,
-    jobs({
-      id: "other",
-      handle: "j7",
-      kind: "bash",
-      title: "fake work",
-      startedAt: Date.now(),
-    })
-  );
-  const host = paint(store);
-
-  const button = host.querySelector<HTMLButtonElement>("li > button")!;
-  expect(button.textContent).toContain("j7");
-  expect(button.disabled).toBe(true);
-  button.click();
-  expect(store.state.subagent).toBeUndefined();
-});
-
 test("the elapsed time follows the clock, not the next list", () => {
   jest.useFakeTimers();
   setSystemTime(new Date(10_000));
@@ -295,7 +274,7 @@ test("switching session takes the other session's jobs off the dock", () => {
   expect(dock(host)).toBeNull();
 });
 
-test("a bash row shows its command and elapsed time, without a watch action", () => {
+test("a bash row shows its command and elapsed time, and opens a watch on its logs", () => {
   jest.useFakeTimers();
   setSystemTime(new Date(3000));
   const { store, sent } = connected();
@@ -308,10 +287,19 @@ test("a bash row shows its command and elapsed time, without a watch action", ()
   };
   feed(store, jobs(job("a"), bash));
   const host = paint(store);
-  const row = host.querySelector<HTMLButtonElement>("li > button[disabled]")!;
+  const row = rows(host)[1]!;
   expect(row.textContent).toBe("B1:echo work2s");
   row.click();
-  expect(sent).toEqual([]);
+  flush();
+  expect(sent).toEqual([
+    {
+      type: "watch_bash",
+      id: store.state.bash?.watchId,
+      sessionId: "s1",
+      jobId: "bash-call",
+    },
+  ]);
+  expect(store.state.subagent).toBeUndefined();
   feed(store, {
     type: "bash_result",
     seq: 1,
@@ -322,6 +310,6 @@ test("a bash row shows its command and elapsed time, without a watch action", ()
     timestamp: 3000,
     view: { label: "Bash", title: [{ kind: "text", text: "B1 done" }] },
   });
-  expect(host.querySelector("li > button[disabled]")).toBeNull();
+  expect(rows(host)).toHaveLength(1);
   expect(store.state.durable).toHaveLength(1);
 });

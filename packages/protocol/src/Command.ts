@@ -241,6 +241,19 @@ export type Command =
       readonly type: "unwatch_subagent";
       readonly callId: string;
     }
+  /** Streams a bash job's logs as `bash_output`; replaces any watch, subagent or bash. `jobId` is the spawning call's id; `sessionId` must be this connection's session. */
+  | {
+      readonly id: string;
+      readonly type: "watch_bash";
+      readonly sessionId: string;
+      readonly jobId: string;
+    }
+  /** Succeeds even if nothing is watched. */
+  | {
+      readonly id: string;
+      readonly type: "unwatch_bash";
+      readonly jobId: string;
+    }
   /** Update and restart; refused while any session is mid-turn or running background jobs, unless `force`. */
   | { readonly id: string; readonly type: "reload"; readonly force?: boolean }
   /** Answers a `ui_request`; refused once it is settled. */

@@ -3,7 +3,7 @@ import { startBashCommand } from "../run";
 
 const firstSignal = Shutdown.untilSignal();
 const run = await startBashCommand(Bun.argv[2]!, 30_000, process.cwd());
-const result = await run.foreground(undefined, undefined, {
+const result = await run.foreground(undefined, {
   waitMs: 0,
   accept: (job) => job,
 });

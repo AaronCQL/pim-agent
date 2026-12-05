@@ -32,6 +32,8 @@ export type ToolRow = {
   readonly child?: string;
   /** The job's short name, `j3`. */
   readonly handle?: string;
+  /** The bash job whose output the row opens. */
+  readonly bashJob?: string;
   /** Set on a background subagent's result. */
   readonly state?: JobState;
 };
@@ -118,6 +120,7 @@ function append(
         isError: event.state !== "done" && event.state !== "stopped",
         isPartial: false,
         handle: event.handle,
+        bashJob: event.jobId,
       });
       break;
     case "subagent_result":
@@ -162,11 +165,13 @@ function toolRow(
     name,
     view,
     child,
+    bashJob,
   }: {
     readonly callId: string;
     readonly name: string;
     readonly view: ToolView;
     readonly child?: SubagentChildView | undefined;
+    readonly bashJob?: string | undefined;
   },
   isError: boolean,
   isPartial: boolean
@@ -180,6 +185,7 @@ function toolRow(
     isPartial,
     ...(child === undefined ? {} : { child: child.jobId }),
     ...(child?.handle === undefined ? {} : { handle: child.handle }),
+    ...(bashJob === undefined ? {} : { bashJob }),
   };
 }
 

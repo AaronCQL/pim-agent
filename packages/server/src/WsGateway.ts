@@ -481,6 +481,9 @@ export class WsGateway {
       case "unwatch_subagent":
         connection.unwatchSubagent(command.callId);
         return {};
+      case "unwatch_bash":
+        connection.unwatchBash(command.jobId);
+        return {};
       case "reload":
         return await this.reload(command.force === true);
       case "user_message":
@@ -572,6 +575,12 @@ export class WsGateway {
           this.requireStream(connection),
           command
         );
+      case "watch_bash":
+        return await this.watchBash(
+          connection,
+          this.requireStream(connection),
+          command
+        );
       case "history": {
         const stream = this.requireStream(connection);
         if (command.sessionId !== stream.sessionId) {
@@ -656,6 +665,27 @@ export class WsGateway {
       }
     );
     return watching ? {} : { error: "subagent watch superseded" };
+  }
+
+  // The log paths come from the session's own record of the job; never accept a client-sent path.
+  private async watchBash(
+    connection: ClientConnection,
+    stream: SessionStream,
+    command: Command & { readonly type: "watch_bash" }
+  ): Promise<Outcome> {
+    if (command.sessionId !== stream.sessionId) {
+      return { error: `not attached to session ${command.sessionId}` };
+    }
+    const logs = await stream.bashJobLogs(command.jobId);
+    if (logs === undefined) {
+      return { error: `no bash job ${command.jobId} in this session` };
+    }
+    const watching = await connection.watchBash(
+      command.jobId,
+      command.id,
+      logs
+    );
+    return watching ? {} : { error: "bash watch superseded" };
   }
 
   private async attach(

@@ -15,6 +15,7 @@ type Logs = {
   readonly stdoutPath: string | null;
   readonly stderrPath: string | null;
 };
+export type BashJobLogs = Logs;
 type Identity = JobIdentity & { readonly command: string };
 export type BashSpawnDetails = Identity &
   Logs & {

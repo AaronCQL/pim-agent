@@ -1,6 +1,7 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 
 import { Attachments } from "#core/attachments/Attachments";
+import { BashJob, type BashJobLogs } from "#core/extensions/bash/BashJob";
 import { PickerService } from "#core/picker/PickerService";
 import { MessageText } from "#core/session/MessageText";
 import type { LeaseState, SessionHost } from "#core/session/SessionHost";
@@ -44,6 +45,8 @@ type LiveTool = {
   args: unknown;
   view: ToolView;
   linked: { readonly child?: SubagentChildView };
+  /** The bash job the call detached into. */
+  bashJob?: string;
   /** False while the model is still writing the call, and while it waits its turn to run. */
   started: boolean;
   isError: boolean;
@@ -441,6 +444,12 @@ export class SessionStream implements SessionUi {
     return `${this.sessionId}:${kind}:${this.uiSeq}`;
   }
 
+  /** A detached bash call's logs, as this session recorded them. */
+  public async bashJobLogs(jobId: string): Promise<BashJobLogs | undefined> {
+    await this.projection.drain();
+    return this.projection.bashJobLogs(jobId);
+  }
+
   public isSubagentRunning(callId: string): boolean {
     const tool = this.findTool(callId);
     return (
@@ -495,6 +504,7 @@ export class SessionStream implements SessionUi {
             isError: tool.isError,
             durationMs: tool.durationMs,
             ...tool.linked,
+            ...(tool.bashJob === undefined ? {} : { bashJob: tool.bashJob }),
           });
         }
       }
@@ -726,9 +736,14 @@ export class SessionStream implements SessionUi {
           event.result?.details,
           false
         );
+        const bashJob =
+          event.toolName === "bash"
+            ? BashJob.fromSpawn(event.result?.details)?.jobId
+            : undefined;
         if (tool) {
           tool.view = view;
           tool.linked = linked;
+          tool.bashJob = bashJob;
           tool.isError = event.isError;
           tool.done = true;
           tool.durationMs = event.durationMs;
@@ -740,6 +755,7 @@ export class SessionStream implements SessionUi {
           isError: event.isError,
           durationMs: event.durationMs,
           ...linked,
+          ...(bashJob === undefined ? {} : { bashJob }),
         });
         if (Tools.effectOf(event.toolName)?.kind !== "readOnly") {
           this.invalidatePickers("files");

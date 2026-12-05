@@ -9,6 +9,7 @@ import { HideThinking } from "../settings/Settings";
 import { Attachments } from "../view/Attachments";
 import { Notice } from "../view/Blocks";
 import { ToolCards } from "../view/ToolCard";
+import { BashJobRow } from "./BashJobRow";
 import { SubagentRow } from "./SubagentRow";
 import {
   buildRows,
@@ -35,6 +36,7 @@ export function Transcript(props: {
   readonly streamedAs?: Readonly<Record<string, string>>;
   readonly onEdit?: () => void;
   readonly onOpenSubagent?: (callId: string) => void;
+  readonly onOpenBash?: (jobId: string) => void;
 }) {
   const durable = createMemo(() => buildRows(props.events, props.streamedAs));
   const rows = createMemo(() =>
@@ -54,7 +56,11 @@ export function Transcript(props: {
       />
     ),
     tool: (tool) => (
-      <ToolRowView row={tool.row} onOpenSubagent={props.onOpenSubagent} />
+      <ToolRowView
+        row={tool.row}
+        onOpenSubagent={props.onOpenSubagent}
+        onOpenBash={props.onOpenBash}
+      />
     ),
     notice: NoticeRowView,
   };
@@ -202,19 +208,28 @@ function Card(props: { readonly row: MessageRow }) {
 function ToolRowView(props: {
   readonly row: ToolRow;
   readonly onOpenSubagent?: (callId: string) => void;
+  readonly onOpenBash?: (jobId: string) => void;
 }) {
-  return (
-    <Show
-      when={props.onOpenSubagent && props.row.child}
-      fallback={
-        <ToolCards
-          view={props.row.view}
-          name={props.row.name}
-          isError={props.row.isError}
-          isPartial={props.row.isPartial}
+  const card = () => (
+    <ToolCards
+      view={props.row.view}
+      name={props.row.name}
+      isError={props.row.isError}
+      isPartial={props.row.isPartial}
+    />
+  );
+  const bash = () => (
+    <Show when={props.onOpenBash && props.row.bashJob} fallback={card()}>
+      {(jobId) => (
+        <BashJobRow
+          row={props.row}
+          onOpen={() => props.onOpenBash?.(jobId())}
         />
-      }
-    >
+      )}
+    </Show>
+  );
+  return (
+    <Show when={props.onOpenSubagent && props.row.child} fallback={bash()}>
       {(child) => (
         <SubagentRow
           row={props.row}

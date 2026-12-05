@@ -700,3 +700,34 @@ test("projects a bash completion as a durable command row without a child log", 
   });
   expect(result).not.toHaveProperty("child");
 });
+
+test("a detached bash call links its job and records its logs; other results don't", async () => {
+  const spawn = {
+    action: "spawn",
+    jobId: "call-bash",
+    handle: "B1",
+    command: "make",
+    sessionId: "s",
+    owner: { hostname: "h", pid: 1 },
+    stdoutPath: "/cache/bash-1.out",
+    stderrPath: null,
+  };
+  const p = await logOf(
+    { ...toolResult("call-bash"), toolName: "bash", details: spawn },
+    { ...toolResult("call-sync"), toolName: "bash", details: { exitCode: 0 } },
+    { ...toolResult("call-other"), details: spawn }
+  );
+  const results = (await p.drain()).filter(
+    (event) => event.type === "tool_result"
+  );
+  expect(results.map((event) => event.bashJob)).toEqual([
+    "call-bash",
+    undefined,
+    undefined,
+  ]);
+  expect(p.bashJobLogs("call-bash")).toMatchObject({
+    stdoutPath: "/cache/bash-1.out",
+    stderrPath: null,
+  });
+  expect(p.bashJobLogs("call-sync")).toBeUndefined();
+});

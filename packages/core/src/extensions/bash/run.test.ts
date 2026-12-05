@@ -440,7 +440,7 @@ describe("runBashCommand (integration)", () => {
       undefined,
       clock
     );
-    const detached = await run.foreground(undefined, undefined, {
+    const detached = await run.foreground(undefined, {
       waitMs: 0,
       accept: (job) => job,
     });
@@ -504,7 +504,7 @@ describe("runBashCommand (integration)", () => {
     const bytes = 32 * 1024;
     const command = `head -c ${bytes} /dev/zero | tr '\\0' x; while [[ ! -f ${shellQuote(release)} ]]; do sleep .01; done; echo last`;
     const run = await startBashCommand(command, 30_000, process.cwd());
-    const detached = await run.foreground(undefined, undefined, {
+    const detached = await run.foreground(undefined, {
       waitMs: 0,
       accept: (job) => job,
     });
@@ -546,7 +546,7 @@ describe("runBashCommand (integration)", () => {
     const bytes = 32 * 1024;
     const command = `echo first; head -c ${bytes} /dev/zero | tr '\\0' x; while [[ ! -f ${shellQuote(release)} ]]; do sleep .01; done; echo last; echo other >&2`;
     const run = await startBashCommand(command, 30_000, process.cwd());
-    const detached = await run.foreground(undefined, undefined, {
+    const detached = await run.foreground(undefined, {
       waitMs: 0,
       accept: (job) => job,
     });
@@ -773,7 +773,7 @@ test.each(["exit", "deadline", "tie", "abort", "detached"])(
       clock
     );
     let accepted = 0;
-    const pending = run.foreground(ctrl.signal, undefined, {
+    const pending = run.foreground(ctrl.signal, {
       waitMs: 30,
       accept(job) {
         accepted++;
@@ -822,7 +822,7 @@ test.each(["off", ...(capped ? ["128M"] : [])])(
         10_000,
         process.cwd()
       );
-      const detached = await run.foreground(undefined, undefined, {
+      const detached = await run.foreground(undefined, {
         waitMs: 0,
         accept: (job) => job,
       });
@@ -854,7 +854,7 @@ test.each(["off", ...(capped ? ["128M"] : [])])(
 
 test("settling inside registry admission does not undo a successful handoff", async () => {
   const run = await startBashCommand("exec sleep 60", 10_000, process.cwd());
-  const result = await run.foreground(undefined, undefined, {
+  const result = await run.foreground(undefined, {
     waitMs: 0,
     accept(job) {
       job.stop();

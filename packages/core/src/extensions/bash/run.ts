@@ -11,7 +11,6 @@ import { RollingTail, type TailStream } from "./RollingTail";
 import { StreamSpool } from "./StreamSpool";
 import {
   type BashCommandResult,
-  type BashLiveDetails,
   type CapturedStream,
   DRAIN_GRACE_MS,
   KILL_GRACE_MS,
@@ -26,8 +25,6 @@ type BashProcess = Pick<
 
 const activeGroups = new Map<BashProcess, MemoryScope | null>();
 
-const LIVE_INTERVAL_MS = 500;
-const LIVE_IDLE_TICK_MS = 5000;
 const LOG_REFRESH_MS = 60 * 60 * 1000;
 
 const COMMAND_VAR = "PIM_BASH_COMMAND";
@@ -134,47 +131,6 @@ function getReader(
   return stream ? stream.getReader() : null;
 }
 
-function startLiveUpdates(
-  tail: RollingTail,
-  stdout: StreamCapture,
-  onLive: (details: BashLiveDetails) => void,
-  timeoutMs: number,
-  ended: () => boolean
-): () => void {
-  const startedAt = performance.now();
-  const deadline = startedAt + timeoutMs;
-  let stopped = false;
-  let previous: readonly string[] = [];
-  let lastSentMs = 0;
-  const timer = setInterval(() => {
-    const now = performance.now();
-    if (stopped || ended() || now >= deadline) {
-      return;
-    }
-    const elapsedMs = Math.floor(now - startedAt);
-    const showStdout = !Images.couldBeImage(stdout.lead(Images.SNIFF_BYTES));
-    const lines = tail.lines(showStdout);
-    const changed =
-      lines.length !== previous.length ||
-      lines.some((line, i) => line !== previous[i]);
-    if (changed || elapsedMs - lastSentMs >= LIVE_IDLE_TICK_MS) {
-      previous = lines;
-      lastSentMs = elapsedMs;
-      try {
-        onLive({ live: { lines, elapsedMs } });
-      } catch (error) {
-        stop();
-        console.warn("[bash] live update failed:", error);
-      }
-    }
-  }, LIVE_INTERVAL_MS);
-  function stop(): void {
-    stopped = true;
-    clearInterval(timer);
-  }
-  return stop;
-}
-
 type After = (ms: number, callback: () => void) => () => void;
 
 const after: After = (ms, callback) => {
@@ -204,7 +160,6 @@ type ForegroundResult<T> =
 type RunningCommand = {
   readonly foreground: <T>(
     signal: AbortSignal | undefined,
-    onLive?: (details: BashLiveDetails) => void,
     detach?: Detach<T>
   ) => Promise<ForegroundResult<T>>;
 };
@@ -413,7 +368,6 @@ export async function startBashCommand(
 
   async function foreground<T>(
     signal: AbortSignal | undefined,
-    onLive?: (details: BashLiveDetails) => void,
     detach?: Detach<T>
   ): Promise<ForegroundResult<T>> {
     const onAbort = () => {
@@ -425,15 +379,6 @@ export async function startBashCommand(
     if (signal?.aborted) {
       onAbort();
     }
-    const stopLive =
-      onLive &&
-      startLiveUpdates(
-        tail,
-        stdoutCap,
-        onLive,
-        timeoutMs,
-        () => end !== undefined || detached
-      );
     const handoff = Promise.withResolvers<T>();
     let cancelWait: (() => void) | undefined;
     function attempt(): void {
@@ -487,7 +432,6 @@ export async function startBashCommand(
       }
     } finally {
       cancelWait?.();
-      stopLive?.();
       signal?.removeEventListener("abort", onAbort);
     }
     return { kind: "settled", result: await settled };
@@ -563,11 +507,10 @@ export async function runBashCommand(
   command: string,
   timeoutMs: number,
   signal: AbortSignal | undefined,
-  cwd: string,
-  onLive?: (details: BashLiveDetails) => void
+  cwd: string
 ): Promise<BashCommandResult> {
   const run = await startBashCommand(command, timeoutMs, cwd, signal);
-  const result = await run.foreground<never>(signal, onLive);
+  const result = await run.foreground<never>(signal);
   if (result.kind !== "settled") {
     throw new Error("A foreground-only command detached.");
   }

@@ -89,6 +89,8 @@ export type DurableEvent =
       readonly isError: boolean;
       /** Set on a spawn or a synchronous run that owns a subagent log; never on a failed one. */
       readonly child?: SubagentChildView;
+      /** The bash job a detached call started; `watch_bash` takes it. */
+      readonly bashJob?: string;
       /** Absent when the tool did not run, or for results recorded before pi measured it. */
       readonly durationMs?: number;
     }
@@ -223,6 +225,7 @@ export type EphemeralEvent =
       readonly isError: boolean;
       /** As in `tool_result`. */
       readonly child?: SubagentChildView;
+      readonly bashJob?: string;
       readonly durationMs?: number;
     }
   /** Cached picker answers for this cwd are stale. */
@@ -240,6 +243,17 @@ export type EphemeralEvent =
       /** On the first frame of a fresh watch only: replay starts after this `seq`. */
       readonly start?: number;
       readonly events: readonly DurableEvent[];
+    }
+  /** Sent only to the watching connection: a bash job's output, in order per stream. */
+  | {
+      readonly type: "bash_output";
+      readonly jobId: string;
+      /** The `id` of the `watch_bash` command that opened this watch. */
+      readonly watchId: string;
+      readonly stream: "stdout" | "stderr";
+      readonly text: string;
+      /** Replace what is held for the stream, not append: the text starts this many bytes into the log. */
+      readonly from?: number;
     }
   | { readonly type: "turn_end"; readonly stats: TurnStats }
   /** The session's running background jobs, oldest first; replaces the previous list. */
@@ -497,6 +511,7 @@ export function isAttachScoped(event: ServerEvent): boolean | undefined {
     case "subagent_result":
     case "subagent_notice":
     case "subagent_events":
+    case "bash_output":
     case "turn_end":
     case "jobs":
     case "session_state":

@@ -7,7 +7,7 @@ import type {
   FileEntry,
 } from "@earendil-works/pi-coding-agent";
 
-import { BashJob } from "#core/extensions/bash/BashJob";
+import { BashJob, type BashJobLogs } from "#core/extensions/bash/BashJob";
 import { bashResultView } from "#core/extensions/bash/render";
 import {
   subagentNoticeView,
@@ -41,6 +41,7 @@ export class SessionProjection {
   private readonly events: DurableEvent[] = [];
   /** Tool call args by call id. */
   private readonly callArgs = new Map<string, unknown>();
+  private readonly bashLogs = new Map<string, BashJobLogs>();
   private draining: Promise<void> = Promise.resolve();
   private highest = 0;
 
@@ -89,6 +90,11 @@ export class SessionProjection {
       }
     }
     return low;
+  }
+
+  /** A detached bash call's logs, by its job id; only what the session itself recorded. */
+  public bashJobLogs(jobId: string): BashJobLogs | undefined {
+    return this.bashLogs.get(jobId);
   }
 
   /** Reads what pi appended since the last drain. Serialized: overlapping reads would double-project lines. */
@@ -190,6 +196,13 @@ export class SessionProjection {
       }
       case "toolResult": {
         const args = this.callArgs.get(message.toolCallId) ?? {};
+        const spawn =
+          message.toolName === "bash"
+            ? BashJob.fromSpawn(message.details)
+            : undefined;
+        if (spawn !== undefined) {
+          this.bashLogs.set(spawn.jobId, spawn);
+        }
         const result = {
           content: withoutImages(message.content),
           details: message.details,
@@ -217,6 +230,7 @@ export class SessionProjection {
             running: false,
             sessionId: this.sessionId,
           }),
+          ...(spawn === undefined ? {} : { bashJob: spawn.jobId }),
         };
       }
       default:

@@ -16,7 +16,6 @@ import { startBashCommand } from "./run";
 import {
   type BashDetails,
   type BashInput,
-  type BashLiveDetails,
   bashSchema,
   JOB_TIMEOUT_MS,
   syncBashSchema,
@@ -27,7 +26,7 @@ export default function (pi: ExtensionAPI, jobs?: Jobs): void {
   SpillCache.installSweeper();
   Tools.register<
     typeof bashSchema | typeof syncBashSchema,
-    BashDetails | BashLiveDetails | BashSpawnDetails
+    BashDetails | BashSpawnDetails
   >(pi, {
     name: "bash",
     label: "bash",
@@ -48,7 +47,7 @@ export default function (pi: ExtensionAPI, jobs?: Jobs): void {
     renderShell: "self",
     effect: { kind: "unbounded" },
     executionMode: "sequential",
-    async execute(id, params, signal, onUpdate, ctx) {
+    async execute(id, params, signal, _onUpdate, ctx) {
       const {
         command,
         timeoutMs: requestedTimeoutMs,
@@ -62,13 +61,9 @@ export default function (pi: ExtensionAPI, jobs?: Jobs): void {
         throw new Error("Command aborted before execution.");
       }
 
-      const live =
-        onUpdate &&
-        ((details: BashLiveDetails) => onUpdate({ content: [], details }));
       const run = await startBashCommand(command, timeoutMs, ctx.cwd, signal);
       const result = await run.foreground(
         signal,
-        live,
         !jobs || (sleepLed && !background)
           ? undefined
           : {

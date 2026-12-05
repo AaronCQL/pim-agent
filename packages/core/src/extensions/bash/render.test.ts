@@ -3,9 +3,9 @@ import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { ToolViewInput } from "../../shared/Tools";
 import { AnsiPainter } from "../../view/AnsiPainter";
 import { bashResultView, bashView } from "./render";
-import type { BashDetails, BashLiveDetails, bashSchema } from "./schema";
+import type { BashDetails, bashSchema } from "./schema";
 
-type Input = ToolViewInput<typeof bashSchema, BashDetails | BashLiveDetails>;
+type Input = ToolViewInput<typeof bashSchema, BashDetails>;
 
 function tracingTheme(): {
   readonly theme: Theme;
@@ -89,32 +89,13 @@ describe("bashView body", () => {
     );
   });
 
-  test("shows the live window only in the partial summary", () => {
-    const call = input({ command: "make" });
-    const running: Input = {
-      ...call,
+  test("shows nothing but the command while it runs", () => {
+    const running = bashView({
+      ...input({ command: "make" }),
       isPartial: true,
-      result: {
-        content: [],
-        details: {
-          live: { lines: ["a", "b", "c", "d", "e"], elapsedMs: 2500 },
-        },
-      },
-    };
-    expect(bashView({ ...call, isPartial: true }).summary).toBeUndefined();
-    expect(bashView(running).summary).toEqual([
-      { kind: "text", text: "Running · 2s", tone: "muted" },
-      { kind: "text", text: "a\nb\nc\nd\ne" },
-    ]);
-    expect(bashView(running).body).toBeUndefined();
-    const final = bashView(
-      input({ command: "make" }, "Exit code: 0\nstdout:\ndone")
-    );
-    expect(final.summary).toBeUndefined();
-    expect(final.title).toEqual(bashView(running).title);
-    expect(final.body).toEqual([
-      { kind: "text", text: "Exit code: 0\nstdout:\ndone" },
-    ]);
+    });
+    expect(running.summary).toBeUndefined();
+    expect(paintBody({ command: "make" })).toBe("");
   });
 });
 

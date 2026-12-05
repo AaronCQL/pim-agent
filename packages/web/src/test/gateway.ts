@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
 
+import { bashView } from "#core/extensions/bash/render";
 import { JobLine } from "#core/jobs/JobLine";
 import { SessionRegistry } from "#core/session/SessionRegistry";
 import type { ToolDiff } from "#core/shared/DiffLines";
+import { SpillCache } from "#core/shared/SpillCache";
 import { SubagentLogs } from "#core/shared/SubagentLogs";
 import { Tools, type PimToolDefinition } from "#core/shared/Tools";
 import { WsGateway } from "#server/WsGateway";
@@ -20,6 +22,46 @@ export const TOOL_PROSE = "Pinging now.";
 const TOKEN_DELAY_MS = 15;
 
 const pingSchema = Type.Object({ text: Type.String() });
+
+export const BASH_CALL_ID = "call_bash";
+export const BASH_COMMAND = "make all";
+export const BASH_FIRST_LINE = "compiling 1 of 3";
+
+const bashSchema = Type.Object({ command: Type.String() });
+
+/** The stdout log a detached `BASH_CALL_ID` writes to; append to it to stream more. */
+export function bashLog(): string {
+  return join(SpillCache.dir(), `bash-${BASH_CALL_ID}.out`);
+}
+
+/** A bash call that detaches at once: writes its first line and answers with spawn details, running nothing. */
+function bashJobTool(): PimToolDefinition<typeof bashSchema, unknown> {
+  return {
+    name: "bash",
+    label: "bash",
+    description: "run a command",
+    parameters: bashSchema,
+    effect: { kind: "readOnly" },
+    execute: async (callId, params) => {
+      await mkdir(SpillCache.dir(), { recursive: true });
+      await Bun.write(bashLog(), `${BASH_FIRST_LINE}\n`);
+      return {
+        content: [{ type: "text" as const, text: "Started bash job B1." }],
+        details: {
+          action: "spawn",
+          jobId: callId,
+          handle: "B1",
+          command: params.command,
+          sessionId: "s",
+          owner: { hostname: "h", pid: 1 },
+          stdoutPath: bashLog(),
+          stderrPath: null,
+        },
+      };
+    },
+    toViewModel: (input) => bashView(input as Parameters<typeof bashView>[0]),
+  };
+}
 
 function pingTool(): PimToolDefinition<typeof pingSchema, { echoed: string }> {
   return {
@@ -249,6 +291,13 @@ function requestedTool(
 ):
   | { readonly callId: string; readonly name: string; readonly args: unknown }
   | undefined {
+  if (prompt.includes("build")) {
+    return {
+      callId: BASH_CALL_ID,
+      name: "bash",
+      args: { command: BASH_COMMAND },
+    };
+  }
   if (prompt.includes("delegate")) {
     return {
       callId: prompt.includes("badly")
@@ -335,6 +384,7 @@ export class GatewayHarness {
           Tools.wrap(pingTool()),
           Tools.wrap(subagentTool(() => this.gate)),
           Tools.wrap(patchTool()),
+          Tools.wrap(bashJobTool()),
         ] as unknown as ToolDefinition[],
     });
     await this.registry.init();

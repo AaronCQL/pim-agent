@@ -61,6 +61,8 @@ import {
   type OptimisticMessage,
   type PendingMessage,
   type SubagentTranscript,
+  applyBashOutput,
+  type BashOutputView,
 } from "./fold";
 import { Reload } from "./Reload";
 
@@ -174,6 +176,7 @@ export type SessionState = {
   openings: Record<string, string>;
   unwritten: Unwritten | undefined;
   subagent: SubagentTranscript | undefined;
+  bash: BashOutputView | undefined;
   /** Notices from a command this client ran; shown in the modal. */
   notices: UiNotice[];
   /** Unprompted notices; shown as toasts. */
@@ -317,6 +320,7 @@ export class SessionStore {
       openings: {},
       unwritten,
       subagent: undefined,
+      bash: undefined,
       notices: [],
       toasts: [],
       requests: [],
@@ -649,9 +653,66 @@ export class SessionStore {
       durable: [],
     };
     this.setState((draft) => {
+      draft.bash = undefined;
       draft.subagent = watched;
     });
     await this.sendWatch(watched, this.attached(), 0);
+  }
+
+  /** Replaces any watch: the server keeps one per client. */
+  public async watchBash(jobId: string): Promise<void> {
+    const watchId = this.client.commandId();
+    this.setState((draft) => {
+      draft.subagent = undefined;
+      draft.bash = {
+        jobId,
+        watchId,
+        stdout: "",
+        stderr: "",
+        trimmed: false,
+        gone: false,
+      };
+    });
+    await this.sendBashWatch(jobId, watchId, this.attached());
+  }
+
+  public unwatchBash(): void {
+    // Untracked: effects call this.
+    const jobId = untrack(() => this.state.bash?.jobId);
+    if (jobId === undefined) {
+      return;
+    }
+    this.setState((draft) => {
+      draft.bash = undefined;
+    });
+    void this.client
+      .send({ type: "unwatch_bash", jobId })
+      .catch(() => undefined);
+  }
+
+  private async sendBashWatch(
+    jobId: string,
+    watchId: string,
+    sessionId: string
+  ): Promise<void> {
+    let response: ResponseEvent;
+    try {
+      response = await this.client.send({
+        type: "watch_bash",
+        id: watchId,
+        sessionId,
+        jobId,
+      });
+    } catch {
+      return;
+    }
+    if (response.success === false) {
+      this.setState((draft) => {
+        if (draft.bash?.watchId === watchId) {
+          draft.bash.gone = true;
+        }
+      });
+    }
   }
 
   public unwatch(): void {
@@ -1505,6 +1566,7 @@ export class SessionStore {
           if (draft.sessionId !== event.sessionId) {
             draft.durable = [];
             draft.subagent = undefined;
+            draft.bash = undefined;
             draft.optimistic = [];
             draft.jobs = [];
             draft.agent = draft.activity[event.sessionId] ?? "idle";
@@ -1563,6 +1625,17 @@ export class SessionStore {
               kind: job.kind ?? "subagent",
             }))
           );
+        });
+        return;
+      case "bash_output":
+        this.setState((draft) => {
+          const watched = draft.bash;
+          if (
+            watched?.jobId === event.jobId &&
+            watched.watchId === event.watchId
+          ) {
+            applyBashOutput(watched, event);
+          }
         });
         return;
       case "subagent_events":
@@ -1723,6 +1796,20 @@ export class SessionStore {
   }
 
   private rewatch(sessionId: string): void {
+    const bash = this.state.bash;
+    if (bash && !bash.gone) {
+      // The server starts over from the logs, so the client does too.
+      const watchId = this.client.commandId();
+      this.setState((draft) => {
+        Object.assign(draft.bash!, {
+          watchId,
+          stdout: "",
+          stderr: "",
+          trimmed: false,
+        });
+      });
+      void this.sendBashWatch(bash.jobId, watchId, sessionId);
+    }
     const watched = this.state.subagent;
     if (watched) {
       const fromSeq =
