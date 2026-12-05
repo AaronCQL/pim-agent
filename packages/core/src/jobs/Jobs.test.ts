@@ -231,44 +231,6 @@ test("a worker without usage or steer finishes through the shared branch and bou
   expect(jobs.hasPending(PARENT)).toBe(false);
 });
 
-test("tail updates batch all bash rows at one tick per session", async () => {
-  let tick: (() => void) | undefined;
-  const every = mock((ms: number, refresh: () => void) => {
-    expect(ms).toBe(1000);
-    tick = refresh;
-    return () => {
-      tick = undefined;
-    };
-  });
-  const jobs = new Jobs({ every });
-  const updates = mock(() => {});
-  jobs.subscribe(PARENT, updates);
-  let line = "before";
-  for (const callId of ["a", "b"]) {
-    jobs.spawn(PARENT, {
-      callId,
-      lastHandle: 0,
-      start: () => ({
-        ...worker("bash", "bash_result").worker,
-        latestLine: () => `${callId} ${line}`,
-      }),
-    });
-  }
-  expect(every).toHaveBeenCalledTimes(1);
-  updates.mockClear();
-  line = "intermediate";
-  line = "after";
-  tick?.();
-  tick?.();
-  expect(updates).toHaveBeenCalledTimes(1);
-  expect(jobs.list(PARENT).map((job) => job.latestLine)).toEqual([
-    "a after",
-    "b after",
-  ]);
-  await jobs.stopAll(PARENT, { by: "user" });
-  expect(tick).toBeUndefined();
-});
-
 test("shutdown closes admission before asking even the first job to stop", async () => {
   const jobs = new Jobs();
   const held = worker("bash", "bash_result");

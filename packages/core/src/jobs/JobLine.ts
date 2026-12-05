@@ -7,7 +7,7 @@ import type { JobView } from "./Jobs";
 /** One running job as single-line display parts; every surface paints these. */
 export type JobLineParts = {
   readonly handle: string;
-  /** Bash command and latest output, or subagent usage. */
+  /** Bash command, or subagent usage. */
   readonly stats: readonly Span[];
   /** Since the job started, e.g. `2m 5s`. */
   readonly elapsed: string;
@@ -96,12 +96,7 @@ function parts(job: JobView, now: number): JobLineParts {
     handle: job.handle,
     stats:
       job.kind === "bash"
-        ? [
-            { text: oneLine(job.title), code: true },
-            ...(job.latestLine
-              ? [{ text: oneLine(job.latestLine), tone: "muted" as const }]
-              : []),
-          ]
+        ? [{ text: oneLine(job.title), code: true }]
         : usage(job),
     elapsed: Format.formatElapsed(now - job.startedAt),
   };
@@ -133,7 +128,6 @@ function text(job: JobView, now: number): string {
 
 export const JobLine = {
   SEPARATOR,
-  oneLine,
   row,
   share,
   fill,

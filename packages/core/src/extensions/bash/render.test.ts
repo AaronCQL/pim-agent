@@ -207,13 +207,13 @@ describe("bash job rows", () => {
     expect(view.body).toBeUndefined();
   });
 
-  test("a shortened command keeps the full one behind the row", () => {
-    const command = `for f in *.ts; do\n  ${"x".repeat(80)}\ndone`;
+  test("a long or multi-line command shows whole, like a foreground call's", () => {
+    const command = `for f in *.ts; do
+  ${"x".repeat(80)}
+done`;
     const view = spawned(command);
-    expect(paint(view.title)).toEndWith(
-      "for f in *.ts; do xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
-    );
-    expect(view.body).toEqual([{ kind: "text", text: command, tone: "muted" }]);
+    expect(paint(view.title)).toEndWith(command);
+    expect(view.body).toBeUndefined();
   });
 
   const job = { jobId: "call-1", handle: "B1", command: "npm test" };

@@ -68,9 +68,6 @@ function commandTitle(command: unknown): string {
   return typeof command === "string" && command !== "" ? command : "...";
 }
 
-/** Longer commands shorten to this many characters on a job row. */
-const COMMAND_CHARS = 60;
-
 /** Only what needs noticing is coloured; blue stays the subagent's. */
 const STATE_TONES = {
   done: undefined,
@@ -80,20 +77,16 @@ const STATE_TONES = {
   interrupted: "error",
 } as const satisfies Record<BashJobState, Tone | undefined>;
 
-/** A detached call, laid out like a started subagent: the full command only when the row shortens it. */
+/** A detached call, laid out like a started subagent. */
 function spawnedView(handle: string, command: string): ToolView {
-  const short = shortCommand(command);
   return {
     label: "Bash",
     icon: "terminal",
     title: JobLine.row([
       { text: handle },
       { text: "started", tone: "muted" },
-      { text: short, code: true },
+      { text: command, code: true },
     ]),
-    ...(short === command
-      ? {}
-      : { body: [{ kind: "text", text: command, tone: "muted" }] }),
   };
 }
 
@@ -111,7 +104,7 @@ export function bashResultView(
     ...(durationMs === undefined
       ? []
       : [{ text: Format.formatElapsed(durationMs), tone: "muted" as const }]),
-    { text: shortCommand(details.command), code: true },
+    { text: details.command, code: true },
   ];
   return {
     label: "Bash",
@@ -120,11 +113,4 @@ export function bashResultView(
     title: JobLine.row(spans),
     body: [{ kind: "text", text: output }],
   };
-}
-
-function shortCommand(command: string): string {
-  const line = JobLine.oneLine(command);
-  return line.length <= COMMAND_CHARS
-    ? line
-    : `${line.slice(0, COMMAND_CHARS - 1).trimEnd()}…`;
 }

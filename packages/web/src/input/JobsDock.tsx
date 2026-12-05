@@ -73,7 +73,6 @@ function Dock(props: { readonly store: SessionStore }) {
           <For each={jobs()} keyed={(job: JobView) => job.id}>
             {(job) => (
               <JobRow
-                kind={job().kind}
                 line={JobLine.parts(job(), now())}
                 onOpen={
                   job().kind === "subagent"
@@ -92,7 +91,6 @@ function Dock(props: { readonly store: SessionStore }) {
 }
 
 function JobRow(props: {
-  readonly kind: JobView["kind"];
   readonly line: JobLineParts;
   readonly onOpen: (() => void) | undefined;
 }) {
@@ -113,32 +111,14 @@ function JobRow(props: {
             <span class="font-bold text-neutral-100">{props.line.handle}</span>
             <span class="pr-1ch text-neutral-400">:</span>
           </span>
-          <span
-            class={{
-              "min-w-0 flex-1": true,
-              flex: props.kind === "bash",
-              truncate: props.kind !== "bash",
-            }}
-          >
+          <span class="min-w-0 flex-1 truncate">
             <For each={props.line.stats}>
               {(span, index) => (
                 <>
                   <Show when={index() > 0}>
-                    <span class="shrink-0 whitespace-pre">
-                      {JobLine.SEPARATOR}
-                    </span>
+                    <span class="whitespace-pre">{JobLine.SEPARATOR}</span>
                   </Show>
-                  <span
-                    class={{
-                      "min-w-0 truncate": props.kind === "bash",
-                      "max-w-[50%] shrink-0":
-                        props.kind === "bash" &&
-                        index() === 0 &&
-                        props.line.stats.length > 1,
-                    }}
-                  >
-                    <SpanText span={span} />
-                  </span>
+                  <SpanText span={span} />
                 </>
               )}
             </For>

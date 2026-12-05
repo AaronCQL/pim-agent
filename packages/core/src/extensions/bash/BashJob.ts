@@ -103,7 +103,6 @@ function of(
     startedAt: run.startedAt,
     settled: run.settled,
     stop: run.stop,
-    latestLine: () => run.preview().findLast((line) => line.trim() !== ""),
     detail: ({ handle }) =>
       [
         `Bash job ${handle}: ${command}`,

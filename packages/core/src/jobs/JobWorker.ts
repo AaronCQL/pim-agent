@@ -38,7 +38,6 @@ export type JobWorker<T> = {
   readonly settled: Promise<T>;
   readonly stop: () => void | Promise<void>;
   readonly steer?: (message: string) => void | Promise<void>;
-  readonly latestLine?: () => string | undefined;
   readonly usage?: () => JobUsage;
   readonly detail: (status: JobStatus) => string;
   readonly result: (

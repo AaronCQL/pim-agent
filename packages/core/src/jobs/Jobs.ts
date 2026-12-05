@@ -1,7 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
 import { Json } from "../shared/Json";
-import { Timers, type Every } from "../shared/Timers";
+import { Timers } from "../shared/Timers";
 import { JobLine } from "./JobLine";
 import {
   JobMessage,
@@ -29,7 +29,6 @@ export type JobView = {
   readonly handle: string;
   readonly kind: JobKind;
   readonly title: string;
-  readonly latestLine?: string;
   /** Epoch ms. */
   readonly startedAt: number;
 } & Partial<JobUsage>;
@@ -65,7 +64,6 @@ type Job = JobIdentity & {
   readonly worker: Omit<JobWorker<never>, "settled" | "result">;
   readonly settled: PromiseWithResolvers<JobResultMessage>;
   readonly abandon: () => JobResultMessage;
-  latestLine: string | undefined;
   stop: JobStop | undefined;
   result: JobResultMessage | undefined;
 };
@@ -85,12 +83,10 @@ type Parent = {
   readonly pending: Map<string, Pending>;
   readonly listeners: Set<JobsListener>;
   deliverer: JobDeliverer | undefined;
-  stopTailTick: (() => void) | undefined;
 };
 
 export type JobsOptions = {
   readonly now?: () => number;
-  readonly every?: Every;
   /** How long a stop waits for a worker, and shutdown for deliveries; defaults to a few seconds. */
   readonly grace?: () => Promise<void>;
 };
@@ -113,14 +109,12 @@ export class Jobs {
   public readonly now: () => number;
   private readonly parents = new Map<string, Parent>();
   private acceptingJobs = true;
-  private readonly every: Every;
   private readonly grace: () => Promise<void>;
   /** Woken whenever a held message leaves. */
   private readonly drainWaiters = new Set<() => void>();
 
   public constructor(options: JobsOptions = {}) {
     this.now = options.now ?? Date.now;
-    this.every = options.every ?? Timers.every;
     this.grace = options.grace ?? Timers.grace;
   }
 
@@ -198,18 +192,12 @@ export class Jobs {
       startedAt: worker.startedAt ?? this.now(),
       worker,
       settled: Promise.withResolvers(),
-      latestLine: worker.latestLine?.(),
       stop: undefined,
       result: undefined,
       abandon: () =>
         finish({ ok: false, error: new Error("the job did not stop in time") }),
     };
     parent.running.set(job.jobId, job);
-    if (worker.latestLine && !parent.stopTailTick) {
-      parent.stopTailTick = this.every(1000, () =>
-        this.refreshTails(parentSessionId, parent)
-      );
-    }
     void worker.settled.then(
       (result) => finish({ ok: true, result }),
       (error: unknown) => finish({ ok: false, error })
@@ -488,14 +476,6 @@ export class Jobs {
     }
     const parent = this.parentFor(parentSessionId);
     parent.running.delete(job.jobId);
-    if (
-      !parent.running
-        .values()
-        .some((job) => job.worker.latestLine !== undefined)
-    ) {
-      parent.stopTailTick?.();
-      parent.stopTailTick = undefined;
-    }
     const result = build({
       stop: job.stop,
       stillRunning: [...parent.running.values()]
@@ -598,20 +578,6 @@ export class Jobs {
     }
   }
 
-  private refreshTails(parentSessionId: string, parent: Parent): void {
-    let changed = false;
-    for (const job of parent.running.values()) {
-      const line = job.worker.latestLine?.();
-      if (line !== job.latestLine) {
-        job.latestLine = line;
-        changed = true;
-      }
-    }
-    if (changed) {
-      this.emit(parentSessionId);
-    }
-  }
-
   private emit(parentSessionId: string): void {
     const parent = this.parents.get(parentSessionId);
     if (parent === undefined || parent.listeners.size === 0) {
@@ -643,7 +609,6 @@ export class Jobs {
       kind: job.worker.kind,
       title: job.worker.title,
       startedAt: job.startedAt,
-      ...(job.latestLine === undefined ? {} : { latestLine: job.latestLine }),
       ...job.worker.usage?.(),
     };
   }
@@ -665,7 +630,6 @@ export class Jobs {
         pending: new Map(),
         listeners: new Set(),
         deliverer: undefined,
-        stopTailTick: undefined,
       };
       this.parents.set(parentSessionId, parent);
     }

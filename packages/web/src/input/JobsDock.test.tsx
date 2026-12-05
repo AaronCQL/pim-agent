@@ -295,7 +295,7 @@ test("switching session takes the other session's jobs off the dock", () => {
   expect(dock(host)).toBeNull();
 });
 
-test("a bash row shows its command and refreshed tail without a watch action", () => {
+test("a bash row shows its command and elapsed time, without a watch action", () => {
   jest.useFakeTimers();
   setSystemTime(new Date(3000));
   const { store, sent } = connected();
@@ -305,14 +305,11 @@ test("a bash row shows its command and refreshed tail without a watch action", (
     kind: "bash" as const,
     title: "echo work",
     startedAt: 1000,
-    latestLine: "first",
   };
   feed(store, jobs(job("a"), bash));
   const host = paint(store);
   const row = host.querySelector<HTMLButtonElement>("li > button[disabled]")!;
-  expect(row.textContent).toBe("B1:echo work ⬝ first2s");
-  feed(store, jobs(job("a"), { ...bash, latestLine: "next" }));
-  expect(row.textContent).toBe("B1:echo work ⬝ next2s");
+  expect(row.textContent).toBe("B1:echo work2s");
   row.click();
   expect(sent).toEqual([]);
   feed(store, {

@@ -368,7 +368,6 @@ describe("background jobs", () => {
         start: () => ({
           kind: "bash",
           title: `build <${n}>`,
-          latestLine: () => "hidden tail",
           settled: done.promise,
           stop: () => done.resolve("stopped"),
           detail: () => "",
@@ -386,7 +385,6 @@ describe("background jobs", () => {
       () => api.sent.some((text) => text.includes("build &lt;1&gt;")),
       "the jobs message"
     );
-    expect(api.sent.join("\n")).not.toContain("hidden tail");
     completions.forEach((done, i) => done.resolve(`output <${i + 1}>`));
     await until(
       () =>
