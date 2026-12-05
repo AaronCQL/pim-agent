@@ -20,7 +20,9 @@ import { SubagentLogs } from "../../shared/SubagentLogs";
 import { Tools } from "../../shared/Tools";
 import { MessageText } from "../../session/MessageText";
 import { PlainPainter } from "../../view/PlainPainter";
+import type { Jobs } from "../../jobs/Jobs";
 import { CoreExtensions } from "../CoreExtensions";
+import { ChildJobs } from "./ChildJobs";
 import { formatTopLine } from "./render";
 
 const PER_TASK_OUTPUT_CAP = 32 * 1024;
@@ -83,6 +85,13 @@ export type SubagentSession = {
   ) => Promise<void>;
   readonly abort: () => Promise<void>;
   readonly dispose: () => void;
+  /** Set when the child can run background jobs. */
+  readonly jobs?: {
+    /** False when nothing was left to wait for; otherwise waits until nothing is, or `signal` aborts. */
+    readonly settle: (signal: AbortSignal) => Promise<boolean>;
+    /** Stops the jobs still running and drops their results. */
+    readonly close: () => Promise<void>;
+  };
 };
 
 /** What a child needs from its parent, read once. */
@@ -98,6 +107,8 @@ export type SubagentSessionSpec = {
   readonly thinkingLevel?: ThinkingLevel;
   /** Names the child's log file. */
   readonly callId?: string;
+  /** The parent's registry: the child's bash detaches into it. Omit for synchronous bash. */
+  readonly jobs?: Jobs;
 };
 
 export type CreateSubagentSession = (
@@ -133,7 +144,10 @@ export function childToolNames(
 
 // The child inherits no registrations; without these its `tools` allowlist drops every pim tool.
 // Leaving out `subagent` is the recursion ban: a child cannot call a tool it never registered.
-export function childLoaderOptions(cwd: string): {
+export function childLoaderOptions(
+  cwd: string,
+  jobs?: Jobs
+): {
   readonly cwd: string;
   readonly agentDir: string;
   readonly extensionFactories: InlineExtension[];
@@ -141,9 +155,10 @@ export function childLoaderOptions(cwd: string): {
   return {
     cwd,
     agentDir: getAgentDir(),
-    extensionFactories: CoreExtensions.gated().filter(
-      ({ name }) => name !== SUBAGENT_EXTENSION
-    ),
+    extensionFactories: CoreExtensions.gated(
+      undefined,
+      jobs === undefined ? {} : { jobs }
+    ).filter(({ name }) => name !== SUBAGENT_EXTENSION),
   };
 }
 
@@ -162,7 +177,9 @@ async function createSdkSubagentSession(
   parent: SubagentParent,
   spec: SubagentSessionSpec = {}
 ): Promise<SubagentSession> {
-  const loader = new DefaultResourceLoader(childLoaderOptions(parent.cwd));
+  const loader = new DefaultResourceLoader(
+    childLoaderOptions(parent.cwd, spec.jobs)
+  );
   await loader.reload();
 
   const { session } = await createAgentSession({
@@ -177,16 +194,24 @@ async function createSdkSubagentSession(
       : undefined,
   });
 
-  return childSession(session);
+  return childSession(session, spec.jobs);
 }
 
 /** Steering goes straight to the child's agent, so a message that looks like a command or template stays text. */
-export function childSession(session: AgentSession): SubagentSession {
+export function childSession(
+  session: AgentSession,
+  jobs?: Jobs
+): SubagentSession {
+  const childJobs =
+    jobs === undefined ? undefined : new ChildJobs(jobs, session);
   return {
     sessionId: session.sessionId,
     subscribe: (listener) => session.subscribe(listener),
     prompt: (prompt) => session.prompt(prompt),
     steer: async (message) => {
+      if (childJobs?.steer(message)) {
+        return;
+      }
       session.agent.steer({
         role: "user",
         content: [{ type: "text", text: message }],
@@ -201,6 +226,14 @@ export function childSession(session: AgentSession): SubagentSession {
     },
     abort: () => session.abort(),
     dispose: () => session.dispose(),
+    ...(childJobs === undefined
+      ? {}
+      : {
+          jobs: {
+            settle: (signal) => childJobs.settle(signal),
+            close: () => childJobs.close(),
+          },
+        }),
   };
 }
 
@@ -302,6 +335,7 @@ async function drive(
       activeToolNames: run.activeToolNames,
       thinkingLevel: run.thinkingLevel,
       callId: run.callId,
+      ...(run.jobs === undefined ? {} : { jobs: run.jobs }),
     });
     started.resolve(session);
     capture.noteSessionId(session.sessionId);
@@ -312,8 +346,13 @@ async function drive(
       throw new Error("subagent aborted before start");
     }
     await session.prompt(prompt);
-    if (!abortRequested) {
-      backupRefused = await failOver(session, run, capture, signal);
+    // A turn that ends with jobs running is not the end of the run: their results wake the child.
+    while (!abortRequested) {
+      backupRefused =
+        (await failOver(session, run, capture, signal)) ?? backupRefused;
+      if (abortRequested || !(await session.jobs?.settle(signal))) {
+        break;
+      }
     }
     if (abortRequested && capture.snapshot().stopReason !== "aborted") {
       capture.markAborted();
@@ -324,6 +363,7 @@ async function drive(
     started.resolve(undefined);
     signal.removeEventListener("abort", onAbort);
     await ensureAbort();
+    await session?.jobs?.close();
     session?.dispose();
     capture.dispose();
   }

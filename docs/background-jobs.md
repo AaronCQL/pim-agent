@@ -6,12 +6,16 @@ Bash and subagents use the same `Jobs` registry. Handles tell the model what it 
 
 | Call | Foreground wait | Default kill deadline |
 | --- | --- | --- |
-| Hosted (interactive TUI, web, Telegram) | Up to 30 s | 30 min |
+| Hosted (interactive TUI, web, Telegram), and their subagents | Up to 30 s | 30 min |
 | Hosted, first word `sleep` | Until exit or deadline; never auto-detaches | 30 s |
 | Hosted, `background: true` | Detach as soon as the group is ready | As above |
-| Unhosted (print, JSON, RPC, and subagent children) | Until exit or deadline; no `background` parameter | 30 s |
+| Unhosted (print, JSON, RPC, and their subagents) | Until exit or deadline; no `background` parameter | 30 s |
 
 `timeoutMs` overrides the kill deadline, from launch through exit, never reset at detach. It accepts integers from 1 through 2,147,483,647. Exit or a deadline at/before the wait limit wins over detach. At eight running bash jobs in a session, another command stays in the foreground even if asked to detach. Bash calls are sequential only until the tool returns: detached commands share the checkout with later calls, but each has its own `MemoryMax` when supported. Avoid dependent edits and reruns before the result arrives.
+
+## Jobs in subagents
+
+A hosted parent's subagent gets the same bash, detaching into the same registry under the child's own session id (its handles count from `B1`). Its results reach the child the way a parent's reach the parent: an idle child gets a turn, a busy one takes them at its next boundary. So a child ends its turn to wait, like a parent, and the subagent's run is over only when the child is idle with no job running, no result held, and no turn in flight; its answer is the last turn's. A backup still takes over a turn that errors, a wake turn included. A steer while the child waits starts a turn; otherwise it joins the turn in flight. Stopping the subagent stops its jobs and drops their results. The web can't open a child's bash job from the subagent modal: one watch per client, and the modal is it.
 
 ## Ownership and logs
 

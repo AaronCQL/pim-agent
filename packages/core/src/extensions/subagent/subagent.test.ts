@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+import { Jobs } from "../../jobs/Jobs";
 import bashExtension from "../bash/index";
 import readExtension from "../read/index";
 import {
@@ -12,6 +13,7 @@ import {
   SubagentEventCapture,
   UPDATE_INTERVAL_MS,
   type SubagentDetails,
+  type SubagentSession,
   type SubagentSessionSpec,
 } from "./subagent";
 import { until } from "../../shared/fixtures/wait";
@@ -40,6 +42,17 @@ describe("childLoaderOptions", () => {
     );
 
     expect(names).not.toContain("subagent");
+  });
+
+  test("a hosted parent's child gets background jobs; any other child, synchronous bash", () => {
+    const names = (jobs?: Jobs) =>
+      childLoaderOptions("/work", jobs).extensionFactories.map(
+        (entry) => entry.name
+      );
+
+    expect(names(new Jobs())).toContain("_jobs");
+    expect(names(new Jobs())).not.toContain("subagent");
+    expect(names()).not.toContain("_jobs");
   });
 });
 
@@ -591,5 +604,114 @@ describe("startSubagent", () => {
 
     await expect(child.result).rejects.toThrow("no model");
     await expect(child.steer("hello")).rejects.toThrow("never started");
+  });
+});
+
+describe("a child with background jobs", () => {
+  type ChildJobsLike = NonNullable<SubagentSession["jobs"]>;
+
+  /** `wakes` runs once per settle that has something to wait for; then the child is idle. */
+  function withJobs(
+    session: FakeSession,
+    wakes: Array<(signal: AbortSignal) => Promise<void>>
+  ): { closed: () => number } {
+    let closed = 0;
+    const jobs: ChildJobsLike = {
+      settle: async (signal) => {
+        const wake = wakes.shift();
+        if (wake === undefined) {
+          return false;
+        }
+        await wake(signal);
+        return true;
+      },
+      close: async () => {
+        closed += 1;
+      },
+    };
+    Object.assign(session, { jobs });
+    return { closed: () => closed };
+  }
+
+  test("a turn that ends waiting on a job is not the result; the turn its result wakes is", async () => {
+    const fake = new FakeSession(async (session) => {
+      session.emit({
+        type: "message_end",
+        message: assistant(["Started B1; waiting for it."]),
+      });
+    });
+    const jobs = withJobs(fake, [
+      async () => {
+        fake.emit({
+          type: "message_end",
+          message: assistant(["The build passed."]),
+        });
+      },
+    ]);
+
+    const result = await runSubagent("build it", parent, {
+      createSession: async () => fake,
+    });
+
+    expect(result.details.returnedOutput).toBe("The build passed.");
+    expect(jobs.closed()).toBe(1);
+  });
+
+  test("stopping a child that waits on a job ends the run and closes its jobs", async () => {
+    const fake = new HeldSession();
+    const waiting = Promise.withResolvers<void>();
+    const jobs = withJobs(fake, [
+      (signal) =>
+        new Promise<void>((resolve) => {
+          waiting.resolve();
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        }),
+    ]);
+    const child = startSubagent("serve", parent, {
+      createSession: async () => fake,
+    });
+    await until(() => fake.promptCalls === 1, "the child to be prompted");
+    fake.finish("Started B1.");
+    await waiting.promise;
+
+    await child.stop();
+
+    await expect(child.result).rejects.toThrow("Subagent failed: aborted");
+    expect(jobs.closed()).toBe(1);
+    expect(fake.disposeCalls).toBe(1);
+  });
+
+  test("a wake turn that errors still fails over to the backup", async () => {
+    const backup = {
+      id: "opus",
+      provider: "anthropic",
+      contextWindow: 1_000_000,
+    } as never;
+    const fake = new FakeSession(async (session, prompt) => {
+      session.emit({
+        type: "message_end",
+        message: assistant([prompt === "build it" ? "Waiting." : "Done."]),
+      });
+    });
+    withJobs(fake, [
+      async () => {
+        fake.emit({
+          type: "message_end",
+          message: assistant([], {
+            model: "codex",
+            stopReason: "error",
+            errorMessage: "flagged",
+          }),
+        });
+      },
+    ]);
+
+    const result = await runSubagent("build it", parent, {
+      backup,
+      createSession: async () => fake,
+    });
+
+    expect(fake.prompts).toEqual(["build it", "Continue the task."]);
+    expect(result.details.returnedOutput).toBe("Done.");
   });
 });

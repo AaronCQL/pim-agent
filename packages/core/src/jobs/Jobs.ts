@@ -346,6 +346,18 @@ export class Jobs {
     return this.view(job);
   }
 
+  /** Resolves once the parent has no job running and holds no message: every result landed or was dropped. */
+  public async idle(parentSessionId: string): Promise<void> {
+    while (
+      this.hasRunning(parentSessionId) ||
+      this.hasPending(parentSessionId)
+    ) {
+      const changed = Promise.withResolvers<void>();
+      this.drainWaiters.add(changed.resolve);
+      await changed.promise;
+    }
+  }
+
   /** One deliverer per parent; attaching retries the held messages. */
   public attach(parentSessionId: string, deliverer: JobDeliverer): () => void {
     const parent = this.parentFor(parentSessionId);

@@ -232,6 +232,7 @@ export default function (options: SubagentOptions = {}): ExtensionFactory {
         ...(options.createSession === undefined
           ? {}
           : { createSession: options.createSession }),
+        ...(jobs === undefined ? {} : { jobs }),
       };
       const parent = subagentParent(ctx, child.model);
       if (jobs === undefined) {
