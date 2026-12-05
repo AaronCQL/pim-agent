@@ -52,9 +52,8 @@ const SYNC_DESCRIPTION =
   "Multiple calls in one turn run in parallel. " +
   SHARED;
 
-/** Models wait in place rather than end a turn mid-answer, so say that ending it is how to wait. */
 const WAIT_HINT =
-  "You will be woken with its result. To wait for it, end your turn; your reply continues when it lands. Don't sleep or call status to wait.";
+  "To wait for it, end this turn: the job keeps running, and its result arrives on its own, starting a new turn if the session is idle. Don't sleep or call status to wait.";
 
 const ASYNC_DESCRIPTION =
   "Run tasks in background subagents, each with a fresh context. " +

@@ -254,7 +254,7 @@ describe("subagent tool, in the background", () => {
     const result = await call("call-1", { action: "spawn", prompt: "task" });
 
     expect(textOf(result)).toBe(
-      "Started job j1. You will be woken with its result. To wait for it, end your turn; your reply continues when it lands. Don't sleep or call status to wait."
+      "Started job j1. To wait for it, end this turn: the job keeps running, and its result arrives on its own, starting a new turn if the session is idle. Don't sleep or call status to wait."
     );
     expect(result.details).toEqual({
       action: "spawn",
