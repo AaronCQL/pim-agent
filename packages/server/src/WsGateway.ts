@@ -647,7 +647,7 @@ export class WsGateway {
       async () => {
         // A running call may not have written its log yet.
         if (
-          !stream.isRunning(command.callId) &&
+          !stream.isSubagentRunning(command.callId) &&
           !(await Bun.file(path).exists())
         ) {
           throw new Error(`no subagent log for call ${command.callId}`);

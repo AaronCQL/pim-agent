@@ -1,18 +1,25 @@
-import { Format } from "../../shared/Format";
-import { OutputBudget } from "../../shared/OutputBudget";
-import { Timers } from "../../shared/Timers";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+
+import { Json } from "../shared/Json";
+import { Timers } from "../shared/Timers";
 import { JobLine } from "./JobLine";
-import { JobMessage, type Placement, type SessionBranches } from "./JobMessage";
-import { formatCallTitle } from "./render";
-import { applyOutputCap, type SubagentChild } from "./subagent";
-import { SubagentNotice, type NoticeLevel } from "./SubagentNotice";
 import {
-  SubagentResult,
-  type JobOutcome,
-  type JobStop,
-  type StoppedBy,
-  type SubagentResultMessage,
-} from "./SubagentResult";
+  JobMessage,
+  type JobResultMessage,
+  type Placement,
+  type SessionBranches,
+} from "./JobMessage";
+import { JobMessageKinds, type JobKind } from "./JobMessageKinds";
+import type {
+  JobEnd,
+  JobIdentity,
+  JobOutcome,
+  JobStatus,
+  JobStop,
+  JobUsage,
+  JobWorker,
+  StoppedBy,
+} from "./JobWorker";
 
 /** Plain data, so a wire protocol can carry it verbatim. */
 export type JobView = {
@@ -20,15 +27,11 @@ export type JobView = {
   readonly id: string;
   /** Short name in its session, `j3`. */
   readonly handle: string;
-  /** The prompt's first line. */
+  readonly kind: JobKind;
   readonly title: string;
   /** Epoch ms. */
   readonly startedAt: number;
-  readonly turns: number;
-  readonly cost: number;
-  readonly contextTokens?: number;
-  readonly contextWindow?: number;
-};
+} & Partial<JobUsage>;
 
 /** A job's message, held until it is on the parent's branch. A user stop can clear `wake`, and the job's result replace its notice, while a delivery waits, so read `wake` and `due` when appending. */
 export type JobDelivery = {
@@ -41,28 +44,28 @@ export type JobDelivery = {
 /** Appends only while the parent is idle, and only a message `JobDelivery.due` says is due right before it; a busy parent's turn boundary takes the message instead. Until it settles, it alone may append that message. Resolves to the message's placement afterwards: `due` means try again later. */
 export type JobDeliverer = (delivery: JobDelivery) => Promise<Placement>;
 
-export type JobSpec = {
+export type JobSpec<T> = {
   readonly callId: string;
-  readonly prompt: string;
   /** The highest handle number the parent's session already holds. */
   readonly lastHandle: number;
-  /** Starts the child; `onChange` fires on every state or usage change. */
-  readonly start: (onChange: () => void) => SubagentChild;
+  /** Starts the worker; it calls `onChange` on state or usage changes. */
+  readonly start: (onChange: () => void) => JobWorker<T>;
 };
 
 export type JobsListener = (jobs: readonly JobView[]) => void;
 
-type Job = {
-  readonly id: string;
-  readonly handle: string;
-  readonly prompt: string;
+export type JobScope = {
+  readonly kind: JobKind;
+  readonly missing: (ref: string, hint: string) => string;
+};
+
+type Job = JobIdentity & {
   readonly startedAt: number;
-  readonly child: SubagentChild;
-  readonly settled: PromiseWithResolvers<SubagentResultMessage>;
+  readonly worker: Omit<JobWorker<never>, "settled" | "result">;
+  readonly settled: PromiseWithResolvers<JobResultMessage>;
+  readonly abandon: () => JobResultMessage;
   stop: JobStop | undefined;
-  result: SubagentResultMessage | undefined;
-  /** The highest notice level already issued. */
-  noticed: NoticeLevel | undefined;
+  result: JobResultMessage | undefined;
 };
 
 /** At most one per job: its result replaces its notice. */
@@ -82,20 +85,26 @@ type Parent = {
   deliverer: JobDeliverer | undefined;
 };
 
-export type SubagentJobsOptions = {
+export type JobsOptions = {
   readonly now?: () => number;
-  /** How long a stop waits for a child, and shutdown for deliveries; defaults to a few seconds. */
+  /** How long a stop waits for a worker, and shutdown for deliveries; defaults to a few seconds. */
   readonly grace?: () => Promise<void>;
 };
-
-const PEEK_MESSAGES = 3;
 
 function dueIn(parent: Parent): boolean {
   return parent.pending.values().some((item) => !item.away);
 }
 
-/** Background subagents for every session in the process, keyed by parent session id. */
-export class SubagentJobs {
+async function signalStop(job: Job): Promise<void> {
+  try {
+    await job.worker.stop();
+  } catch (err) {
+    console.warn(`[jobs] stopping job ${job.jobId} failed:`, err);
+  }
+}
+
+/** Background jobs for every session in the process, keyed by parent session id. */
+export class Jobs {
   /** The clock `JobView.startedAt` is read from. */
   public readonly now: () => number;
   private readonly parents = new Map<string, Parent>();
@@ -103,13 +112,44 @@ export class SubagentJobs {
   /** Woken whenever a held message leaves. */
   private readonly drainWaiters = new Set<() => void>();
 
-  public constructor(options: SubagentJobsOptions = {}) {
+  public constructor(options: JobsOptions = {}) {
     this.now = options.now ?? Date.now;
     this.grace = options.grace ?? Timers.grace;
   }
 
+  /** The highest handle in the parent's recorded spawn results, across all kinds. */
+  public static lastHandle(entries: readonly SessionEntry[]): number {
+    let last = 0;
+    for (const entry of entries) {
+      if (
+        entry.type !== "message" ||
+        entry.message.role !== "toolResult" ||
+        entry.message.isError
+      ) {
+        continue;
+      }
+      const { toolName, details: value } = entry.message;
+      if (
+        !JobMessageKinds.kinds.some(
+          (kind) => kind.role === "result" && kind.spawnTool === toolName
+        )
+      ) {
+        continue;
+      }
+      const details = Json.asRecord(value);
+      if (
+        details?.["action"] === "spawn" &&
+        typeof details["jobId"] === "string" &&
+        typeof details["handle"] === "string"
+      ) {
+        last = Math.max(last, JobLine.handleNumber(details["handle"]));
+      }
+    }
+    return last;
+  }
+
   /** Throws when `spec.callId` is already a job of this parent, or when `start` does. */
-  public spawn(parentSessionId: string, spec: JobSpec): JobView {
+  public spawn<T>(parentSessionId: string, spec: JobSpec<T>): JobView {
     if (this.has(parentSessionId, spec.callId)) {
       throw new Error(`job ${spec.callId} already exists`);
     }
@@ -123,32 +163,39 @@ export class SubagentJobs {
         JobLine.handleNumber(item.message.details.handle)
       ),
     ];
-    const jobId = spec.callId;
-    const child = spec.start(() => this.changed(parentSessionId, jobId));
-    const job: Job = {
-      id: jobId,
+    const identity = {
+      jobId: spec.callId,
       handle: `j${Math.max(...taken) + 1}`,
-      prompt: spec.prompt,
+    };
+    const worker = spec.start(() =>
+      this.changed(parentSessionId, identity.jobId)
+    );
+    const finish = (outcome: JobOutcome<T>): JobResultMessage =>
+      this.finish(parentSessionId, job, (end) =>
+        worker.result(identity, { ...end, outcome })
+      );
+    const job: Job = {
+      ...identity,
       startedAt: this.now(),
-      child,
+      worker,
       settled: Promise.withResolvers(),
       stop: undefined,
       result: undefined,
-      noticed: undefined,
+      abandon: () =>
+        finish({ ok: false, error: new Error("the job did not stop in time") }),
     };
-    parent.running.set(job.id, job);
-    void child.result.then(
-      (result) => this.finish(parentSessionId, job, { ok: true, result }),
-      (error: unknown) =>
-        this.finish(parentSessionId, job, { ok: false, error })
+    parent.running.set(job.jobId, job);
+    void worker.settled.then(
+      (result) => finish({ ok: true, result }),
+      (error: unknown) => finish({ ok: false, error })
     );
     this.emit(parentSessionId);
     return this.view(job);
   }
 
   /** Running jobs, oldest first. */
-  public list(parentSessionId: string): readonly JobView[] {
-    return this.runningJobs(parentSessionId).map((job) => this.view(job));
+  public list(parentSessionId: string, kind?: JobKind): readonly JobView[] {
+    return this.runningJobs(parentSessionId, kind).map((job) => this.view(job));
   }
 
   /** How many jobs are running, without building their views. */
@@ -156,8 +203,16 @@ export class SubagentJobs {
     return this.parents.get(parentSessionId)?.running.size ?? 0;
   }
 
-  public hasRunning(parentSessionId: string): boolean {
-    return this.count(parentSessionId) > 0;
+  public hasRunning(parentSessionId: string, kind?: JobKind): boolean {
+    if (kind === undefined) {
+      return this.count(parentSessionId) > 0;
+    }
+    return (
+      this.parents
+        .get(parentSessionId)
+        ?.running.values()
+        .some((job) => job.worker.kind === kind) ?? false
+    );
   }
 
   /** Every parent session with a job running, whichever host it belongs to. */
@@ -199,26 +254,32 @@ export class SubagentJobs {
   }
 
   /** The running job `ref` names, by handle or by id. Throws when none does. */
-  public resolve(parentSessionId: string, ref: string): JobView {
-    return this.view(this.find(parentSessionId, ref));
+  public resolve(
+    parentSessionId: string,
+    ref: string,
+    scope?: JobScope
+  ): JobView {
+    return this.view(this.find(parentSessionId, ref, scope));
   }
 
   /** The job `ref` names, in detail, for the model. */
-  public peek(parentSessionId: string, ref: string): string {
-    return this.detail(this.find(parentSessionId, ref));
+  public peek(parentSessionId: string, ref: string, scope?: JobScope): string {
+    const job = this.find(parentSessionId, ref, scope);
+    return job.worker.detail(this.status(job));
   }
 
   /** Stops the job `ref` names. Agent stops return their result only here; user stops also queue it. Bounded by the grace period. */
   public async stop(
     parentSessionId: string,
     ref: string,
-    stop: JobStop
-  ): Promise<SubagentResultMessage> {
-    const job = this.find(parentSessionId, ref);
+    stop: JobStop,
+    scope?: JobScope
+  ): Promise<JobResultMessage> {
+    const job = this.find(parentSessionId, ref, scope);
     if (stop.by === "user") {
       this.silence(parentSessionId);
     }
-    const [result] = await this.stopJobs(parentSessionId, [job], stop);
+    const [result] = await this.stopJobs([job], stop);
     return result!;
   }
 
@@ -231,7 +292,7 @@ export class SubagentJobs {
       this.silence(parentSessionId);
     }
     const jobs = this.runningJobs(parentSessionId);
-    await this.stopJobs(parentSessionId, jobs, stop);
+    await this.stopJobs(jobs, stop);
     return jobs.length;
   }
 
@@ -247,15 +308,21 @@ export class SubagentJobs {
   public async steer(
     parentSessionId: string,
     ref: string,
-    message: string
+    message: string,
+    scope?: JobScope
   ): Promise<JobView> {
-    const job = this.find(parentSessionId, ref);
+    const job = this.find(parentSessionId, ref, scope);
     if (job.stop !== undefined) {
       throw new Error(
         `job ${job.handle} is being stopped and can no longer be steered`
       );
     }
-    await job.child.steer(message);
+    if (job.worker.steer === undefined) {
+      throw new Error(
+        `job ${job.handle} (${job.worker.kind}) does not support steering`
+      );
+    }
+    await job.worker.steer(message);
     return this.view(job);
   }
 
@@ -299,7 +366,7 @@ export class SubagentJobs {
   }
 
   /** Holds a result rebuilt outside the registry, unless this job is already known. Never wakes. */
-  public recover(parentSessionId: string, result: SubagentResultMessage): void {
+  public recover(parentSessionId: string, result: JobResultMessage): void {
     if (this.has(parentSessionId, result.details.jobId)) {
       return;
     }
@@ -323,7 +390,7 @@ export class SubagentJobs {
       try {
         where = await deliverer(item);
       } catch (err) {
-        console.warn(`[subagent] delivering job ${jobId} failed:`, err);
+        console.warn(`[jobs] delivering job ${jobId} failed:`, err);
       } finally {
         item.delivering = false;
       }
@@ -334,13 +401,20 @@ export class SubagentJobs {
     })();
   }
 
-  private find(parentSessionId: string, ref: string): Job {
-    const running = this.runningJobs(parentSessionId);
+  private find(parentSessionId: string, ref: string, scope?: JobScope): Job {
+    const running = this.runningJobs(parentSessionId, scope?.kind);
     const found =
       running.find((job) => job.handle === ref) ??
-      running.find((job) => job.id === ref);
+      running.find((job) => job.jobId === ref);
     if (found === undefined) {
-      throw new Error(this.unknown(parentSessionId, ref));
+      const hint =
+        running.length === 0
+          ? "No jobs are running."
+          : `Running: ${running.map((job) => job.handle).join(", ")}.`;
+      throw new Error(
+        scope?.missing(ref, hint) ??
+          `No running job with handle or id "${ref}". ${hint}`
+      );
     }
     return found;
   }
@@ -352,65 +426,46 @@ export class SubagentJobs {
     }
   }
 
-  /** Waits for each child to settle, but past the grace finishes it as stopped without it. */
+  /** Waits for each worker to settle, but past the grace finishes it as stopped without it. */
   private async stopJobs(
-    parentSessionId: string,
     jobs: readonly Job[],
     stop: JobStop
-  ): Promise<readonly SubagentResultMessage[]> {
+  ): Promise<readonly JobResultMessage[]> {
     if (jobs.length === 0) {
       return [];
     }
     for (const job of jobs) {
       job.stop ??= stop;
-      void job.child.stop();
+      void signalStop(job);
     }
-    const abandon = this.grace().then(() =>
-      jobs.map((job) =>
-        this.finish(parentSessionId, job, {
-          ok: false,
-          error: new Error("the subagent did not stop in time"),
-        })
-      )
-    );
+    const abandon = this.grace().then(() => jobs.map((job) => job.abandon()));
     return await Promise.race([
       Promise.all(jobs.map((job) => job.settled.promise)),
       abandon,
     ]);
   }
 
-  /** Idempotent: a child abandoned past the grace may still settle later. */
+  /** Idempotent: a worker abandoned past the grace may still settle later. */
   private finish(
     parentSessionId: string,
     job: Job,
-    outcome: JobOutcome
-  ): SubagentResultMessage {
+    build: (end: JobEnd) => JobResultMessage
+  ): JobResultMessage {
     if (job.result !== undefined) {
       return job.result;
     }
     const parent = this.parentFor(parentSessionId);
-    parent.running.delete(job.id);
-    const capture = job.child.capture;
-    const result = SubagentResult.of(
-      {
-        jobId: job.id,
-        handle: job.handle,
-        prompt: job.prompt,
-      },
-      {
-        outcome,
-        details: capture.details(),
-        tools: capture.recentTools(),
-        stop: job.stop,
-        stillRunning: [...parent.running.values()]
-          .filter((other) => other.stop === undefined)
-          .map((other) => other.handle),
-      }
-    );
+    parent.running.delete(job.jobId);
+    const result = build({
+      stop: job.stop,
+      stillRunning: [...parent.running.values()]
+        .filter((other) => other.stop === undefined)
+        .map((other) => other.handle),
+    });
     job.result = result;
     job.settled.resolve(result);
     if (job.stop?.by === "agent") {
-      parent.pending.delete(job.id);
+      parent.pending.delete(job.jobId);
       this.prune(parentSessionId);
       this.drainChanged();
     } else {
@@ -422,41 +477,13 @@ export class SubagentJobs {
 
   private changed(parentSessionId: string, jobId: string): void {
     const job = this.parents.get(parentSessionId)?.running.get(jobId);
-    if (job !== undefined) {
-      this.notice(parentSessionId, job);
+    if (job !== undefined && job.stop === undefined) {
+      const notice = job.worker.notice?.(this.status(job));
+      if (notice !== undefined) {
+        this.hold(parentSessionId, notice, true);
+      }
     }
     this.emit(parentSessionId);
-  }
-
-  /** Once per level, the first time the job's context reaches it while it runs unstopped. */
-  private notice(parentSessionId: string, job: Job): void {
-    if (job.noticed === "full" || job.stop !== undefined) {
-      return;
-    }
-    const { usage, contextWindow } = job.child.capture.snapshot();
-    const { contextTokens } = usage;
-    if (contextTokens === undefined || contextWindow === undefined) {
-      return;
-    }
-    const reached = { ...usage, contextTokens, contextWindow };
-    const level = SubagentNotice.level(reached);
-    if (level === undefined || level === job.noticed) {
-      return;
-    }
-    job.noticed = level;
-    this.hold(
-      parentSessionId,
-      SubagentNotice.of(
-        {
-          ...reached,
-          jobId: job.id,
-          handle: job.handle,
-          elapsedMs: this.now() - job.startedAt,
-        },
-        job.child.capture.recentTools()
-      ),
-      true
-    );
   }
 
   /** Replaces the job's held notice, if any. */
@@ -542,52 +569,33 @@ export class SubagentJobs {
     }
   }
 
-  private detail(job: Job): string {
-    const capture = job.child.capture;
-    const view = this.view(job);
-    const lines = [
-      `Job ${job.handle}: ${job.stop === undefined ? "running" : "stopping"} for ${Format.formatElapsed(this.now() - job.startedAt)}, ${Format.count(view.turns, "turn")}, $${view.cost.toFixed(2)}`,
-      `Prompt: ${view.title}`,
-      ...SubagentResult.toolLines(capture.recentTools()),
-    ];
-    const newestFirst = capture.messages().slice(-PEEK_MESSAGES).reverse();
-    const { visible } = OutputBudget.applyByteCap(newestFirst, {
-      maxBytes: OutputBudget.maxBytes / 2,
-      separator: "\n\n",
-    });
-    if (visible.length > 0) {
-      lines.push("Latest messages:", [...visible].reverse().join("\n\n"));
-    }
-    return applyOutputCap(lines.join("\n")).text;
-  }
-
-  private view(job: Job): JobView {
-    const { usage, contextWindow } = job.child.capture.snapshot();
+  private status(job: Job): JobStatus {
     return {
-      id: job.id,
+      jobId: job.jobId,
       handle: job.handle,
-      title: formatCallTitle(job.prompt),
-      startedAt: job.startedAt,
-      turns: usage.turns,
-      cost: usage.cost,
-      ...(usage.contextTokens === undefined
-        ? {}
-        : { contextTokens: usage.contextTokens }),
-      ...(contextWindow === undefined ? {} : { contextWindow }),
+      elapsedMs: this.now() - job.startedAt,
+      stopping: job.stop !== undefined,
     };
   }
 
-  private runningJobs(parentSessionId: string): readonly Job[] {
-    return [...(this.parents.get(parentSessionId)?.running.values() ?? [])];
+  private view(job: Job): JobView {
+    return {
+      id: job.jobId,
+      handle: job.handle,
+      kind: job.worker.kind,
+      title: job.worker.title,
+      startedAt: job.startedAt,
+      ...job.worker.usage?.(),
+    };
   }
 
-  private unknown(parentSessionId: string, ref: string): string {
-    const running = this.runningJobs(parentSessionId).map((job) => job.handle);
-    const hint =
-      running.length === 0
-        ? "No jobs are running."
-        : `Running: ${running.join(", ")}.`;
-    return `No running subagent job with handle or id "${ref}"; it may have finished, and its result arrives as a subagent_result message. ${hint}`;
+  private runningJobs(parentSessionId: string, kind?: JobKind): readonly Job[] {
+    const jobs = [
+      ...(this.parents.get(parentSessionId)?.running.values() ?? []),
+    ];
+    return kind === undefined
+      ? jobs
+      : jobs.filter((job) => job.worker.kind === kind);
   }
 
   private parentFor(parentSessionId: string): Parent {

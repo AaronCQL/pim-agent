@@ -4,8 +4,15 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 
+import { JobMessage, type CustomMessageLike } from "../../jobs/JobMessage";
+import { JobMessageKinds } from "../../jobs/JobMessageKinds";
+import type {
+  JobIdentity,
+  JobOutcome,
+  JobEnd,
+  StoppedBy,
+} from "../../jobs/JobWorker";
 import { Errors } from "../../shared/Errors";
-import { Json } from "../../shared/Json";
 import { Renderer } from "../../shared/Renderer";
 import { EventLog } from "../../session/EventLog";
 import type { JobState } from "./JobState";
@@ -16,9 +23,7 @@ import {
   type ToolTrace,
 } from "./subagent";
 
-const CUSTOM_TYPE = "subagent_result";
-
-export type StoppedBy = "user" | "agent";
+const CUSTOM_TYPE = JobMessageKinds.SUBAGENT_RESULT;
 
 export type SubagentResultDetails = SubagentDetails & {
   readonly jobId: string;
@@ -40,40 +45,20 @@ export type SubagentResultMessage = {
   readonly details: SubagentResultDetails;
 };
 
-export type JobIdentity = {
-  readonly jobId: string;
-  readonly handle: string;
-  readonly prompt: string;
-};
+type SubagentIdentity = JobIdentity & { readonly prompt: string };
 
-export type JobStop = { readonly by: StoppedBy; readonly reason?: string };
-
-export type JobOutcome =
-  | { readonly ok: true; readonly result: AgentToolResult<SubagentDetails> }
-  | { readonly ok: false; readonly error: unknown };
-
-/** How a job ended, as the registry saw it. */
-export type JobEnd = {
-  readonly outcome: JobOutcome;
+type SubagentEnd = JobEnd & {
+  readonly outcome: JobOutcome<AgentToolResult<SubagentDetails>>;
   readonly details: SubagentDetails;
   readonly tools: readonly ToolTrace[];
-  readonly stop: JobStop | undefined;
-  /** The parent's other running jobs, by name. */
-  readonly stillRunning: readonly string[];
 };
 
-/** What a custom message's type and details are read from, before it is known to be a job's. */
-export type CustomMessageLike = {
-  readonly customType: string;
-  readonly details?: unknown;
-};
-
-function headline(job: JobIdentity, state: string): string {
+function headline(job: SubagentIdentity, state: string): string {
   return `[subagent job ${job.handle} ${state}]`;
 }
 
 function message(
-  job: JobIdentity,
+  job: SubagentIdentity,
   content: string,
   details: SubagentDetails &
     Pick<SubagentResultDetails, "state" | "stoppedBy" | "reason" | "logPath">
@@ -113,7 +98,7 @@ function partial(
 }
 
 /** A finished child as the one message its parent gets. A stop that lost the race to completion still reads as done. */
-function of(job: JobIdentity, end: JobEnd): SubagentResultMessage {
+function of(job: SubagentIdentity, end: SubagentEnd): SubagentResultMessage {
   const { outcome, details, tools, stop } = end;
   const others =
     end.stillRunning.length === 0
@@ -188,7 +173,7 @@ function replay(capture: SubagentEventCapture, logged: LoggedMessage): void {
 
 /** Rebuilds a job's result from its child log, for a job whose process is gone. */
 async function fromLog(
-  job: JobIdentity,
+  job: SubagentIdentity,
   logPath: string
 ): Promise<SubagentResultMessage> {
   const capture = new SubagentEventCapture();
@@ -218,34 +203,9 @@ async function fromLog(
 function detailsOf(
   message: CustomMessageLike
 ): SubagentResultDetails | undefined {
-  if (message.customType !== CUSTOM_TYPE) {
-    return undefined;
-  }
-  const details = Json.asRecord(message.details);
-  return typeof details?.["jobId"] === "string"
-    ? (details as SubagentResultDetails)
+  return message.customType === CUSTOM_TYPE
+    ? (JobMessage.resultDetails(message) as SubagentResultDetails | undefined)
     : undefined;
-}
-
-/** The job a result entry reports, whether delivered separately or by stop. */
-function jobIdOf(entry: SessionEntry): string | undefined {
-  if (entry.type === "custom_message") {
-    return detailsOf(entry)?.jobId;
-  }
-  if (
-    entry.type !== "message" ||
-    entry.message.role !== "toolResult" ||
-    entry.message.toolName !== "subagent" ||
-    entry.message.isError
-  ) {
-    return undefined;
-  }
-  const details = Json.asRecord(entry.message.details);
-  const result =
-    details?.["action"] === "stop"
-      ? Json.asRecord(details["result"])
-      : undefined;
-  return typeof result?.["jobId"] === "string" ? result["jobId"] : undefined;
 }
 
 export const SubagentResult = {
@@ -253,6 +213,5 @@ export const SubagentResult = {
   of,
   fromLog,
   detailsOf,
-  jobIdOf,
   toolLines,
 };

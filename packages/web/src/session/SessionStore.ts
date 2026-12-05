@@ -1,6 +1,6 @@
 import { createStore, untrack, type Store, type StoreSetter } from "solid-js";
 
-import type { JobView } from "#core/extensions/subagent/SubagentJobs";
+import type { JobView } from "#core/jobs/Jobs";
 import type { PickerItem } from "#core/picker/PickerItem";
 import { rankCommands } from "#core/picker/commandRanker";
 import { RemoteFilePickerSuggestionEngine } from "#core/picker/RemoteFilePickerSuggestionEngine";
@@ -1556,7 +1556,13 @@ export class SessionStore {
         return;
       case "jobs":
         this.setState((draft) => {
-          setJobs(draft, event.jobs);
+          setJobs(
+            draft,
+            event.jobs.map((job) => ({
+              ...job,
+              kind: job.kind ?? "subagent",
+            }))
+          );
         });
         return;
       case "subagent_events":

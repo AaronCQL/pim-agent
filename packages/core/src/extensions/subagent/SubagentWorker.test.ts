@@ -1,3 +1,11 @@
+import type { JobMessage, Placement } from "../../jobs/JobMessage";
+import {
+  Jobs,
+  type JobDelivery,
+  type JobView,
+  type JobsOptions,
+} from "../../jobs/Jobs";
+import { SubagentWorker } from "./SubagentWorker";
 import { describe, expect, spyOn, test } from "bun:test";
 
 import { until } from "../../shared/fixtures/wait";
@@ -10,14 +18,7 @@ import {
   withWindow,
 } from "./fixtures/session";
 import { startSubagent, type SubagentParent } from "./subagent";
-import {
-  SubagentJobs,
-  type JobDelivery,
-  type JobView,
-  type SubagentJobsOptions,
-} from "./SubagentJobs";
-import type { JobMessage, Placement } from "./JobMessage";
-import type { SubagentResultMessage } from "./SubagentResult";
+import { SubagentResult, type SubagentResultMessage } from "./SubagentResult";
 
 const PARENT = "parent-1";
 
@@ -26,8 +27,8 @@ type Delivery = {
   readonly wake: boolean;
 };
 
-function setup(options: SubagentJobsOptions = { now: () => 1_000 }) {
-  const jobs = new SubagentJobs(options);
+function setup(options: JobsOptions = { now: () => 1_000 }) {
+  const jobs = new Jobs(options);
   const deliveries: Delivery[] = [];
   let outcome: Placement = "landed";
 
@@ -43,13 +44,15 @@ function setup(options: SubagentJobsOptions = { now: () => 1_000 }) {
     const session = spec.session ?? new HeldSession();
     jobs.spawn(spec.parentId ?? PARENT, {
       callId,
-      prompt: `task ${callId}\nwith details`,
       lastHandle: spec.lastHandle ?? 0,
       start: (onChange) =>
-        startSubagent(callId, spec.parent ?? parent, {
-          createSession: async () => session,
-          onChange,
-        }),
+        SubagentWorker.of(
+          `task ${callId}\nwith details`,
+          startSubagent(callId, spec.parent ?? parent, {
+            createSession: async () => session,
+            onChange,
+          })
+        ),
     });
     return session;
   };
@@ -78,7 +81,7 @@ function setup(options: SubagentJobsOptions = { now: () => 1_000 }) {
   return { jobs, deliveries, spawn, held, attach, defer };
 }
 
-describe("SubagentJobs", () => {
+describe("Jobs", () => {
   test("lists a spawned job as plain data until it finishes", async () => {
     const { jobs, held } = setup();
     const seen: (readonly JobView[])[] = [];
@@ -90,6 +93,7 @@ describe("SubagentJobs", () => {
       {
         id: "call-1",
         handle: "j1",
+        kind: "subagent",
         title: "task call-1",
         startedAt: 1_000,
         turns: 0,
@@ -424,7 +428,7 @@ describe("SubagentJobs", () => {
     expect(jobs.resolve(PARENT, "j2").id).toBe("call-b");
     expect(jobs.resolve(PARENT, "j1").id).toBe("j2");
     expect(jobs.resolve(PARENT, "call-b").handle).toBe("j2");
-    expect(() => jobs.resolve(PARENT, "nope")).toThrow(
+    expect(() => jobs.resolve(PARENT, "nope", SubagentWorker.scope)).toThrow(
       'No running subagent job with handle or id "nope"; it may have finished, and its result arrives as a subagent_result message. Running: j1, j2.'
     );
     await jobs.stopAll(PARENT, { by: "user" });
@@ -470,7 +474,7 @@ describe("SubagentJobs", () => {
     session.finish("made it");
     const result = await jobs.stop(PARENT, "call-1", { by: "user" });
 
-    expect(result.details.state).toBe("stopped");
+    expect(SubagentResult.detailsOf(result)?.state).toBe("stopped");
     expect(result.content).toContain("Partial output:\nmade it");
     await until(() => deliveries.length === 1, "the delivery");
     await Promise.resolve();
@@ -567,9 +571,9 @@ describe("SubagentJobs", () => {
 
     session.finish("done");
     await until(() => !jobs.hasRunning(PARENT), "the job to finish");
-    await expect(jobs.steer(PARENT, "j1", "late")).rejects.toThrow(
-      "No running subagent job"
-    );
+    await expect(
+      jobs.steer(PARENT, "j1", "late", SubagentWorker.scope)
+    ).rejects.toThrow("No running subagent job");
   });
 
   test("peeks at a job's elapsed time, tools and latest messages", async () => {
@@ -598,7 +602,9 @@ describe("SubagentJobs", () => {
         "Reading first.",
       ].join("\n")
     );
-    expect(() => jobs.peek(PARENT, "nope")).toThrow("No running subagent job");
+    expect(() => jobs.peek(PARENT, "nope", SubagentWorker.scope)).toThrow(
+      "No running subagent job"
+    );
     session.finish("done");
   });
 
@@ -633,7 +639,7 @@ describe("SubagentJobs", () => {
   });
 });
 
-describe("SubagentJobs context notice", () => {
+describe("Jobs context notice", () => {
   const sized = withWindow(parent, 1_000_000);
 
   function tool(session: FakeSession, id: string, path: string): void {
@@ -652,7 +658,7 @@ describe("SubagentJobs context notice", () => {
     });
   }
 
-  function noticing(options: SubagentJobsOptions = { now: () => 1_000 }) {
+  function noticing(options: JobsOptions = { now: () => 1_000 }) {
     const harness = setup(options);
     const delivered: JobDelivery[] = [];
     let outcome: Placement = "landed";
@@ -805,7 +811,7 @@ describe("SubagentJobs context notice", () => {
     grace.resolve();
     const result = await stopping;
 
-    expect(result.details.state).toBe("stopped");
+    expect(SubagentResult.detailsOf(result)?.state).toBe("stopped");
     expect(jobs.hasPending(PARENT)).toBe(false);
     expect(notices()).toEqual([]);
   });

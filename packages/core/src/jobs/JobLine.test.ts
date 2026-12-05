@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 
 import { JobLine } from "./JobLine";
-import type { JobView } from "./SubagentJobs";
+import type { JobView } from "./Jobs";
 
 const job: JobView = {
   id: "call-1",
+  kind: "subagent",
   handle: "j1",
   title: "fix\r\nthe\tbug\x07",
   startedAt: 0,

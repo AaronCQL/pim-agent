@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type {
   AgentToolResult,
   BoundaryResult,
@@ -10,14 +10,16 @@ import { mkdir } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 
+import { JobMessage } from "../../jobs/JobMessage";
+import { JobSession } from "../../jobs/JobSession";
+import { Jobs } from "../../jobs/Jobs";
 import { usePimHome } from "../../shared/fixtures/home";
 import { until } from "../../shared/fixtures/wait";
 import { SubagentLogs } from "../../shared/SubagentLogs";
 import { assistant, HeldSession } from "./fixtures/session";
 import subagent, { type SubagentOptions } from "./index";
-import { JobMessage } from "./JobMessage";
+import { SubagentReconcile } from "./SubagentReconcile";
 import type { SpawnDetails, SubagentToolDetails } from "./schema";
-import { SubagentJobs } from "./SubagentJobs";
 import type { SubagentNoticeMessage } from "./SubagentNotice";
 import type { SubagentResultMessage } from "./SubagentResult";
 
@@ -42,6 +44,9 @@ function load(options: SubagentOptions, contextWindow?: number) {
     getActiveTools: () => ["read", "subagent"],
     getThinkingLevel: () => "low",
   } as unknown as ExtensionAPI;
+  if (options.jobs !== undefined) {
+    void JobSession.extension(options.jobs, [SubagentReconcile])(pi);
+  }
   void subagent(options)(pi);
 
   const branch: Entry[] = [];
@@ -133,7 +138,7 @@ function withJobs({
   readonly busy?: () => boolean;
   readonly contextWindow?: number;
 } = {}) {
-  const jobs = new SubagentJobs({ now: () => 1_000 });
+  const jobs = new Jobs({ now: () => 1_000 });
   const sessions: HeldSession[] = [];
   const delivered: { result: SubagentResultMessage; wake: boolean }[] = [];
   const noticed: { notice: SubagentNoticeMessage; wake: boolean }[] = [];
@@ -159,9 +164,9 @@ function withJobs({
     const place = () => JobMessage.placement(session, message);
     if (place() === "due") {
       if (message.customType === "subagent_notice") {
-        noticed.push({ notice: message, wake });
+        noticed.push({ notice: message as SubagentNoticeMessage, wake });
       } else {
-        delivered.push({ result: message, wake });
+        delivered.push({ result: message as SubagentResultMessage, wake });
       }
       loaded.branch.push({ type: "custom_message", ...message });
     }
@@ -266,6 +271,26 @@ describe("subagent tool, in the background", () => {
     await jobs.stopAll(PARENT, { by: "user" });
   });
 
+  test("allocates handles past spawns recorded on another branch", async () => {
+    const { call, elsewhere, jobs } = withJobs();
+    elsewhere.push({
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolName: "subagent",
+        toolCallId: "old-branch",
+        isError: false,
+        details: { action: "spawn", jobId: "old-branch", handle: "j7" },
+      },
+    });
+    const result = await call("new-branch", {
+      action: "spawn",
+      prompt: "task",
+    });
+    expect(result.details).toMatchObject({ handle: "j8" });
+    await jobs.stopAll(PARENT, { by: "user" });
+  });
+
   test("status lists every job, shows the one an id names in detail, and says when nothing runs", async () => {
     const { call, jobs, spawn } = withJobs();
     expect(textOf(await call("s0", { action: "status" }))).toBe(
@@ -284,15 +309,56 @@ describe("subagent tool, in the background", () => {
     );
     expect(listed.details).toMatchObject({ action: "status" });
     expect(listed.details).not.toHaveProperty("id");
+    const listedJobs = (listed.details as { jobs: readonly object[] }).jobs;
+    expect(listedJobs.map((job) => Object.keys(job).sort())).toEqual([
+      [
+        "contextTokens",
+        "contextWindow",
+        "cost",
+        "handle",
+        "id",
+        "startedAt",
+        "title",
+        "turns",
+      ],
+      [
+        "contextTokens",
+        "contextWindow",
+        "cost",
+        "handle",
+        "id",
+        "startedAt",
+        "title",
+        "turns",
+      ],
+    ]);
 
+    const extendedView = {
+      ...jobs.resolve(PARENT, "j2"),
+      contextTokens: 200,
+      contextWindow: 1_000,
+      extra: "live only",
+    };
+    using _resolve = spyOn(jobs, "resolve").mockReturnValueOnce(extendedView);
     const detailed = await call("s2", { action: "status", id: "j2" });
     expect(textOf(detailed)).toStartWith(
       "Job j2: running for 0s, 0 turns, $0.00\nPrompt: task b"
     );
-    expect(detailed.details).toMatchObject({
+    expect(JSON.parse(JSON.stringify(detailed.details))).toEqual({
       action: "status",
       id: "j2",
-      jobs: [{ id: "b", handle: "j2" }],
+      jobs: [
+        {
+          id: "b",
+          handle: "j2",
+          title: "task b",
+          startedAt: 1_000,
+          turns: 0,
+          cost: 0,
+          contextTokens: 200,
+          contextWindow: 1_000,
+        },
+      ],
     });
     expect(textOf(await call("s3", { action: "status", id: "a" }))).toStartWith(
       "Job j1: running for"
@@ -421,6 +487,45 @@ describe("subagent prompt cache", () => {
     session.finish("done");
     await until(() => delivered.length === 1, "the result");
     expect(await request()).toBeUndefined();
+  });
+
+  test("non-subagent jobs neither extend the cache nor surface in subagent actions", async () => {
+    const { call, ctx, emit, jobs } = withJobs();
+    Object.assign(ctx, { model: { api: "anthropic-messages" } });
+    const settled = Promise.withResolvers<void>();
+    jobs.spawn(PARENT, {
+      callId: "other",
+      lastHandle: 0,
+      start: () => ({
+        kind: "bash",
+        title: "fake work",
+        settled: settled.promise,
+        stop: () => settled.resolve(),
+        detail: () => "fake detail",
+        result: (details) => ({
+          customType: "bash_result",
+          content: "done",
+          display: true,
+          details,
+        }),
+      }),
+    });
+
+    expect(await emit("before_provider_request", { payload })).toBeUndefined();
+    expect(textOf(await call("status", { action: "status" }))).toBe(
+      "No subagent jobs are running."
+    );
+    for (const input of [
+      { action: "status" },
+      { action: "stop", reason: "done" },
+      { action: "steer", message: "go" },
+    ]) {
+      await expect(call("action", { ...input, id: "j1" })).rejects.toThrow(
+        "No running subagent job"
+      );
+    }
+    expect(jobs.hasRunning(PARENT)).toBe(true);
+    await jobs.stopAll(PARENT, { by: "user" });
   });
 
   test.each([

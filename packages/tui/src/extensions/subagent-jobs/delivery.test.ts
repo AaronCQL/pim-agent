@@ -10,7 +10,7 @@ import {
   type Parent,
   type Script,
 } from "#core/extensions/subagent/fixtures/parent";
-import { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
+import { Jobs } from "#core/jobs/Jobs";
 import { usePimHome } from "#core/shared/fixtures/home";
 import { until } from "#core/shared/fixtures/wait";
 import { SessionGate } from "../session-lease/SessionGate";
@@ -30,12 +30,12 @@ type Setup = {
   readonly gate?: SessionGate;
   readonly extensions?: readonly ExtensionFactory[];
   readonly settings?: Record<string, unknown>;
-  readonly jobs?: SubagentJobs;
+  readonly jobs?: Jobs;
 };
 
 /** A real pi session with the core subagent extension and this one; the model spawns one job per name, then answers "ok". */
 async function start(spawn: readonly string[], setup: Setup = {}) {
-  const jobs = setup.jobs ?? new SubagentJobs();
+  const jobs = setup.jobs ?? new Jobs();
   const parent = await startParent({
     jobs,
     script:
@@ -315,7 +315,7 @@ describe("a result whose spawn is on another branch", () => {
 
   test("keeps neither shutdown nor the session waiting for it", async () => {
     const parent = await start(["c1"], {
-      jobs: new SubagentJobs({ grace: () => new Promise(() => {}) }),
+      jobs: new Jobs({ grace: () => new Promise(() => {}) }),
     });
     await parent.session.prompt("go");
     const sm = parent.session.sessionManager;

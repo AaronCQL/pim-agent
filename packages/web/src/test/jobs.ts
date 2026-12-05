@@ -1,4 +1,4 @@
-import type { JobView } from "#core/extensions/subagent/SubagentJobs";
+import type { JobView } from "#core/jobs/Jobs";
 import type { JobState } from "#core/extensions/subagent/JobState";
 import type { SubagentResultMessage } from "#core/extensions/subagent/SubagentResult";
 import {
@@ -149,6 +149,7 @@ export function notice(seq: number, jobId = "call_a"): ServerEvent {
 
 export function job(id: string, extra: Partial<JobView> = {}): JobView {
   return {
+    kind: "subagent",
     id,
     handle: "j1",
     title: `task ${id}`,

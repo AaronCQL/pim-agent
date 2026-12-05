@@ -60,10 +60,7 @@ function describe(name: PimExtensionName): string {
 }
 
 // Checked inside the factory because pi re-runs factories on `ctx.reload()`.
-function gate(
-  name: PimExtensionName,
-  factory: ExtensionFactory
-): ExtensionFactory {
+function gate(name: string, factory: ExtensionFactory): ExtensionFactory {
   return async (pi) => {
     if (await isDisabled(name)) {
       return;

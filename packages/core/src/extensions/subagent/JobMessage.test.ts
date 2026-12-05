@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
-import { JobMessage } from "./JobMessage";
+import { JobMessage } from "../../jobs/JobMessage";
 import { SubagentNotice } from "./SubagentNotice";
-import { SubagentResult, type SubagentResultMessage } from "./SubagentResult";
+import type { SubagentResultMessage } from "./SubagentResult";
 
 const notice = SubagentNotice.of(
   {
@@ -58,14 +58,14 @@ describe("JobMessage.placement", () => {
         details: { action: "stop", result: result.details },
       },
     } as const;
-    expect(SubagentResult.jobIdOf(stop as never)).toBe("call-1");
+    expect(JobMessage.resultJobIdOf(stop as never)).toBe("call-1");
     for (const message of [result, notice, full]) {
       expect(JobMessage.placement(session([spawn, stop]), message)).toBe(
         "landed"
       );
     }
     expect(
-      SubagentResult.jobIdOf({
+      JobMessage.resultJobIdOf({
         ...stop,
         message: { ...stop.message, isError: true },
       } as never)
@@ -123,8 +123,6 @@ describe("SubagentNotice", () => {
     expect(SubagentNotice.level(full.details)).toBe("full");
     expect(
       SubagentNotice.level({
-        turns: 1,
-        cost: 0,
         contextTokens: 40,
         contextWindow: 100,
       })

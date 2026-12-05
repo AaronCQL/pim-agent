@@ -441,12 +441,11 @@ export class SessionStream implements SessionUi {
     return `${this.sessionId}:${kind}:${this.uiSeq}`;
   }
 
-  /** A live tool call, or a background subagent it spawned. */
-  public isRunning(callId: string): boolean {
+  public isSubagentRunning(callId: string): boolean {
     const tool = this.findTool(callId);
     return (
-      (tool?.started === true && !tool.done) ||
-      this.host.jobs.some((job) => job.id === callId)
+      (tool?.name === "subagent" && tool.started && !tool.done) ||
+      this.host.jobs.some((job) => job.id === callId && job.kind === "subagent")
     );
   }
 

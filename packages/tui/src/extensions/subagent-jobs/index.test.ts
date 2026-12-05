@@ -23,12 +23,10 @@ import {
   usage,
   withWindow,
 } from "#core/extensions/subagent/fixtures/session";
-import type { JobMessage } from "#core/extensions/subagent/JobMessage";
+import type { JobMessage } from "#core/jobs/JobMessage";
 import { startSubagent } from "#core/extensions/subagent/subagent";
-import {
-  type JobView,
-  SubagentJobs,
-} from "#core/extensions/subagent/SubagentJobs";
+import { SubagentWorker } from "#core/extensions/subagent/SubagentWorker";
+import { type JobView, Jobs } from "#core/jobs/Jobs";
 import type { SubagentResultMessage } from "#core/extensions/subagent/SubagentResult";
 import { until } from "#core/shared/fixtures/wait";
 import { type GateState, SessionGate } from "../session-lease/SessionGate";
@@ -105,7 +103,7 @@ function editor(autocomplete = false): Component {
 function createHarness() {
   const clock = { now: 1_000 };
   const grace = Promise.withResolvers<void>();
-  const jobs = new SubagentJobs({
+  const jobs = new Jobs({
     now: () => clock.now,
     grace: () => grace.promise,
   });
@@ -344,13 +342,15 @@ function createHarness() {
       children.set(callId, child);
       jobs.spawn(options.session ?? sessionId, {
         callId,
-        prompt: `task ${callId}\nwith details`,
         lastHandle: 0,
         start: (onChange) =>
-          startSubagent(callId, withWindow(parent, options.contextWindow), {
-            createSession: async () => child,
-            onChange,
-          }),
+          SubagentWorker.of(
+            `task ${callId}\nwith details`,
+            startSubagent(callId, withWindow(parent, options.contextWindow), {
+              createSession: async () => child,
+              onChange,
+            })
+          ),
       });
       await until(() => child.promptCalls === 1, `job ${callId} to start`);
       return child;
@@ -371,6 +371,7 @@ async function started(): Promise<Harness> {
 
 function view(job: Partial<JobView> = {}): JobView {
   return {
+    kind: "subagent",
     id: "call-1",
     handle: "j1",
     title: "task",
@@ -569,10 +570,12 @@ describe("delivery", () => {
     const stubborn = new FakeSession(() => new Promise(() => {}));
     harness.jobs.spawn("s1", {
       callId: "call-1",
-      prompt: "task",
       lastHandle: 0,
       start: () =>
-        startSubagent("task", parent, { createSession: async () => stubborn }),
+        SubagentWorker.of(
+          "task",
+          startSubagent("task", parent, { createSession: async () => stubborn })
+        ),
     });
     await until(() => stubborn.promptCalls === 1, "the job to start");
 
@@ -739,6 +742,7 @@ describe("widget", () => {
   test("caps its rows and fits every line to the width", () => {
     const views = Array.from({ length: 7 }, (_, i) => ({
       id: `call-${i}`,
+      kind: "subagent" as const,
       handle: `j${i + 1}`,
       title: `a long task title number ${i} that runs well past the edge`,
       startedAt: 0,
@@ -972,7 +976,7 @@ describe("result message", () => {
   const delivered = async (
     end: (child: HeldSession) => void
   ): Promise<SubagentResultMessage> => {
-    const jobs = new SubagentJobs();
+    const jobs = new Jobs();
     const child = new HeldSession();
     const message = Promise.withResolvers<SubagentResultMessage>();
     jobs.attach("s1", async ({ message: result }) => {
@@ -982,12 +986,14 @@ describe("result message", () => {
     jobs.spawn("s1", {
       callId: "call-1",
       lastHandle: 0,
-      prompt: "Audit the auth module\nin depth",
       start: (onChange) =>
-        startSubagent("audit", parent, {
-          createSession: async () => child,
-          onChange,
-        }),
+        SubagentWorker.of(
+          "Audit the auth module\nin depth",
+          startSubagent("audit", parent, {
+            createSession: async () => child,
+            onChange,
+          })
+        ),
     });
     await until(() => child.promptCalls === 1, "the job to start");
     end(child);

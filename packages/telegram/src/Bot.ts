@@ -1,7 +1,7 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { Bot as Grammy } from "grammy";
 
-import type { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
+import type { Jobs } from "#core/jobs/Jobs";
 import type { AgentRuntime } from "#core/session/AgentRuntime";
 import { PimVersion } from "#core/shared/PimVersion";
 import { Commands } from "./Commands";
@@ -16,7 +16,7 @@ import { UpdateConfirm } from "./UpdateConfirm";
 
 export type BotOptions = {
   /** Background subagents, shared with the process's other surfaces; omit for synchronous ones. */
-  readonly jobs?: SubagentJobs;
+  readonly jobs?: Jobs;
 };
 
 export class Bot {

@@ -12,8 +12,10 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { JobSession } from "../../../jobs/JobSession";
+import type { Jobs } from "../../../jobs/Jobs";
 import subagent from "../index";
-import type { SubagentJobs } from "../SubagentJobs";
+import { SubagentReconcile } from "../SubagentReconcile";
 import {
   SubagentResult,
   type SubagentResultDetails,
@@ -113,7 +115,7 @@ function stream(reply: Exclude<Reply, { readonly status: number }>): string {
 
 /** A real pi session running the core subagent extension, with `extensions` after it, against a scripted OpenAI-compatible model. Children are held until the test ends them. */
 export async function startParent(options: {
-  readonly jobs: SubagentJobs;
+  readonly jobs: Jobs;
   readonly script: Script;
   readonly extensions?: readonly ExtensionFactory[];
   readonly settings?: Record<string, unknown>;
@@ -164,6 +166,7 @@ export async function startParent(options: {
     agentDir,
     settingsManager,
     extensionFactories: [
+      JobSession.extension(options.jobs, [SubagentReconcile]),
       subagent({
         jobs: options.jobs,
         createSession: async (_parent, { callId }) => {

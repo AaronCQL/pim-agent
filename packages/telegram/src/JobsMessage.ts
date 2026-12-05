@@ -1,7 +1,7 @@
 import type { Api } from "grammy";
 
-import { JobLine } from "#core/extensions/subagent/JobLine";
-import type { JobView } from "#core/extensions/subagent/SubagentJobs";
+import { JobLine } from "#core/jobs/JobLine";
+import type { JobView } from "#core/jobs/Jobs";
 import { Format } from "#core/shared/Format";
 import { Timers, type Every } from "#core/shared/Timers";
 import type { Span, Tone } from "#core/view/ViewBlock";

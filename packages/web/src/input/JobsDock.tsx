@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 
-import { JobLine, type JobLineParts } from "#core/extensions/subagent/JobLine";
-import type { JobView } from "#core/extensions/subagent/SubagentJobs";
+import { JobLine, type JobLineParts } from "#core/jobs/JobLine";
+import type { JobView } from "#core/jobs/Jobs";
 import { Format } from "#core/shared/Format";
 import type { SessionStore } from "../session/SessionStore";
 import { Spinner } from "../ui/Spinner";
@@ -74,9 +74,13 @@ function Dock(props: { readonly store: SessionStore }) {
             {(job) => (
               <JobRow
                 line={JobLine.parts(job(), now())}
-                onOpen={() => {
-                  void props.store.watch(job().id);
-                }}
+                onOpen={
+                  job().kind === "subagent"
+                    ? () => {
+                        void props.store.watch(job().id);
+                      }
+                    : undefined
+                }
               />
             )}
           </For>
@@ -88,16 +92,17 @@ function Dock(props: { readonly store: SessionStore }) {
 
 function JobRow(props: {
   readonly line: JobLineParts;
-  readonly onOpen: () => void;
+  readonly onOpen: (() => void) | undefined;
 }) {
   return (
     <li>
       <button
         type="button"
-        aria-haspopup="dialog"
+        aria-haspopup={props.onOpen === undefined ? undefined : "dialog"}
+        disabled={props.onOpen === undefined}
         class="flex w-full min-w-0 items-center gap-2 px-2.5 py-1 text-left hover:bg-neutral-850 hover:text-neutral-100"
         onClick={() => {
-          props.onOpen();
+          props.onOpen?.();
         }}
       >
         <Spinner />

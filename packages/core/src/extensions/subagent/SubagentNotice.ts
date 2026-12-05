@@ -1,10 +1,12 @@
-import { Format, type ContextFill } from "../../shared/Format";
-import { Json } from "../../shared/Json";
-import { JobLine, type JobUsage } from "./JobLine";
+import { JobLine } from "../../jobs/JobLine";
+import type { CustomMessageLike } from "../../jobs/JobMessage";
+import { JobMessageKinds, type NoticeLevel } from "../../jobs/JobMessageKinds";
+import type { JobUsage } from "../../jobs/JobWorker";
+import { Format } from "../../shared/Format";
 import type { ToolTrace } from "./subagent";
-import { SubagentResult, type CustomMessageLike } from "./SubagentResult";
+import { SubagentResult } from "./SubagentResult";
 
-const CUSTOM_TYPE = "subagent_notice";
+const CUSTOM_TYPE = JobMessageKinds.SUBAGENT_NOTICE;
 const RECENT_TOOLS = 3;
 const HAND_OFF =
   "(tell it to commit work in progress and report what's done, what's left, its decisions and anything failing)";
@@ -12,9 +14,6 @@ const ADVICE = {
   warn: `Your call: let it finish, steer it to wrap up, or steer it to hand off ${HAND_OFF}. Doing nothing is fine.`,
   full: `It is running out of room: steer it to hand off now ${HAND_OFF}, unless it is about to finish.`,
 } as const satisfies Record<NoticeLevel, string>;
-
-/** A running job tells its parent once per level, the first time its context reaches it. */
-export type NoticeLevel = Exclude<ContextFill, "ok">;
 
 export type SubagentNoticeDetails = {
   readonly jobId: string;
@@ -36,12 +35,6 @@ export type SubagentNoticeMessage = {
 };
 
 export type NoticeStats = Omit<SubagentNoticeDetails, "tools">;
-
-/** The notice level the usage has reached, if any. */
-function level(usage: JobUsage): NoticeLevel | undefined {
-  const fill = JobLine.fill(usage);
-  return fill === "ok" ? undefined : fill;
-}
 
 function percent(details: SubagentNoticeDetails): string {
   return `${Math.floor(JobLine.share(details)! * 100)}%`;
@@ -74,7 +67,7 @@ function of(
       `[subagent job ${details.handle} at ${percent(details)} context, still running]`,
       stats(details, details.elapsedMs).join(" · "),
       ...SubagentResult.toolLines(details.tools),
-      ADVICE[level(details) ?? "warn"],
+      ADVICE[JobMessageKinds.noticeLevel(details) ?? "warn"],
     ].join("\n"),
     display: true,
     details,
@@ -86,33 +79,20 @@ function line(details: SubagentNoticeDetails): string {
   return `context at ${percent(details)}`;
 }
 
-function isCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
 /** A custom message's details, if it is a `subagent_notice` with every field `line` reads. */
 function detailsOf(
   message: CustomMessageLike
 ): SubagentNoticeDetails | undefined {
-  if (message.customType !== CUSTOM_TYPE) {
-    return undefined;
-  }
-  const details = Json.asRecord(message.details);
-  return typeof details?.["jobId"] === "string" &&
-    typeof details["handle"] === "string" &&
-    isCount(details["contextTokens"]) &&
-    isCount(details["contextWindow"]) &&
-    details["contextWindow"] > 0 &&
-    isCount(details["turns"]) &&
-    isCount(details["cost"]) &&
-    isCount(details["elapsedMs"])
-    ? (details as SubagentNoticeDetails)
+  return message.customType === CUSTOM_TYPE
+    ? (JobMessageKinds.subagentNotice(message.details) as
+        | SubagentNoticeDetails
+        | undefined)
     : undefined;
 }
 
 export const SubagentNotice = {
   CUSTOM_TYPE,
-  level,
+  level: JobMessageKinds.noticeLevel,
   of,
   line,
   detailsOf,

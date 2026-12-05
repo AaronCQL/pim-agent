@@ -1,8 +1,8 @@
 import { keyText, type Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
-import { JobLine } from "#core/extensions/subagent/JobLine";
-import type { JobView } from "#core/extensions/subagent/SubagentJobs";
+import { JobLine } from "#core/jobs/JobLine";
+import type { JobView } from "#core/jobs/Jobs";
 import { Format } from "#core/shared/Format";
 import { AnsiPainter } from "#core/view/AnsiPainter";
 

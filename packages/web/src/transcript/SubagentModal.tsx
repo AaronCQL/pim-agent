@@ -1,6 +1,6 @@
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 
-import { JobLine } from "#core/extensions/subagent/JobLine";
+import { JobLine } from "#core/jobs/JobLine";
 import { Format } from "#core/shared/Format";
 
 import type { SessionStore } from "../session/SessionStore";
@@ -35,7 +35,9 @@ export function SubagentModal(props: { readonly store: SessionStore }) {
     );
   });
   const job = createMemo(() =>
-    props.store.state.jobs.find((one) => one.id === watched()?.callId)
+    props.store.state.jobs.find(
+      (one) => one.kind === "subagent" && one.id === watched()?.callId
+    )
   );
   const running = createMemo(
     () => row()?.isPartial === true || job() !== undefined

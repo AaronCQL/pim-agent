@@ -35,22 +35,22 @@ let parked: Parked | undefined;
 /** Close it to hold the call open before the child log exists. */
 let unwritten: Gate | undefined;
 
-const spawnSchema = Type.Object({ task: Type.String() });
+const spawnSchema = Type.Object({ prompt: Type.String() });
 
 /** A fake subagent: writes a child log and sends a tool update per entry. */
-function spawnTool(): PimToolDefinition<
+function subagentTool(): PimToolDefinition<
   typeof spawnSchema,
   { entries: number }
 > {
   return {
-    name: "spawn",
-    label: "spawn",
+    name: "subagent",
+    label: "subagent",
     description: "run a subagent",
     parameters: spawnSchema,
     effect: { kind: "readOnly" },
     execute: async (callId, params, _signal, onUpdate) => {
       await unwritten?.shut;
-      await writeChild(callId, "user", params.task);
+      await writeChild(callId, "user", params.prompt);
       onUpdate?.({
         content: [{ type: "text", text: "working" }],
         details: { entries: 1 },
@@ -124,7 +124,7 @@ function chunk(delta: Record<string, unknown>, finish?: string): string {
   })}\n\n`;
 }
 
-/** Calls `spawn` on the first request, answers on the second. */
+/** Calls `subagent` on the first request, answers on the second. */
 function startModelServer(): void {
   modelServer = Bun.serve({
     port: 0,
@@ -150,8 +150,8 @@ function startModelServer(): void {
                     id: CALL_ID,
                     type: "function",
                     function: {
-                      name: "spawn",
-                      arguments: JSON.stringify({ task: TASK }),
+                      name: "subagent",
+                      arguments: JSON.stringify({ prompt: TASK }),
                     },
                   },
                 ],
@@ -271,7 +271,9 @@ beforeEach(async () => {
   registry = new SessionRegistry({
     defaults: { cwd: tmp, model: "test/echo" },
     agentDir,
-    customTools: () => [Tools.wrap(spawnTool()) as unknown as ToolDefinition],
+    customTools: () => [
+      Tools.wrap(subagentTool()) as unknown as ToolDefinition,
+    ],
   });
   await registry.init();
   gateway = new WsGateway({
@@ -483,7 +485,7 @@ test("a watch opened before the child's first line still reads it", async () => 
   const mark = probe.events.length;
   await probe.prompt("delegate this");
   await probe.waitFor(
-    (event) => event.type === "tool_call" && event.callId === CALL_ID,
+    (event) => event.type === "tool_update" && event.child?.jobId === CALL_ID,
     { from: mark }
   );
   expect(

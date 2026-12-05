@@ -5,7 +5,8 @@ import {
   parent,
 } from "#core/extensions/subagent/fixtures/session";
 import { startSubagent } from "#core/extensions/subagent/subagent";
-import { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
+import { SubagentWorker } from "#core/extensions/subagent/SubagentWorker";
+import { Jobs } from "#core/jobs/Jobs";
 import { until } from "#core/shared/fixtures/wait";
 import { Daemon, type Surface, type SurfaceHandle } from "./Daemon";
 import type { SurfaceName } from "./Surfaces";
@@ -51,7 +52,7 @@ test("a surface that throws on start leaves the others serving", async () => {
       web.surface,
       broken("telegram", "409: terminated by other getUpdates request"),
     ],
-    new SubagentJobs()
+    new Jobs()
   );
 
   expect(await daemon.start()).toEqual(["web"]);
@@ -66,7 +67,7 @@ test("stops only the surfaces that came up, and never asks the failed one", asyn
   const web = working("web");
   const daemon = new Daemon(
     [web.surface, broken("telegram", "no token")],
-    new SubagentJobs()
+    new Jobs()
   );
 
   await daemon.start();
@@ -92,7 +93,7 @@ test("a surface that throws on stop does not strand the other one", async () => 
       },
       telegram.surface,
     ],
-    new SubagentJobs()
+    new Jobs()
   );
 
   await daemon.start();
@@ -109,7 +110,7 @@ test("a daemon whose every surface failed exits rather than idling", async () =>
   const errors = silenceErrors();
   const daemon = new Daemon(
     [broken("web", "EADDRINUSE"), broken("telegram", "no token")],
-    new SubagentJobs()
+    new Jobs()
   );
 
   await expect(daemon.start()).rejects.toThrow(
@@ -119,17 +120,19 @@ test("a daemon whose every surface failed exits rather than idling", async () =>
 });
 
 test("stops every background subagent before any surface stops", async () => {
-  const jobs = new SubagentJobs();
+  const jobs = new Jobs();
   const child = new HeldSession();
   jobs.spawn("parent-1", {
     callId: "call-1",
-    prompt: "audit the parser",
     lastHandle: 0,
     start: (onChange) =>
-      startSubagent("audit the parser", parent, {
-        createSession: async () => child,
-        onChange,
-      }),
+      SubagentWorker.of(
+        "audit the parser",
+        startSubagent("audit the parser", parent, {
+          createSession: async () => child,
+          onChange,
+        })
+      ),
   });
   await until(() => child.promptCalls === 1, "the child to be prompted");
   let runningAtStop: boolean | undefined;

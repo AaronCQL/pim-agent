@@ -3,6 +3,8 @@ import type {
   InlineExtension,
 } from "@earendil-works/pi-coding-agent";
 
+import { JobSession } from "../jobs/JobSession";
+import type { Jobs } from "../jobs/Jobs";
 import {
   ExtensionToggles,
   type PimExtensionName,
@@ -16,7 +18,7 @@ import grep from "./grep/index";
 import handoff from "./handoff/index";
 import read from "./read/index";
 import subagent from "./subagent/index";
-import type { SubagentJobs } from "./subagent/SubagentJobs";
+import { SubagentReconcile } from "./subagent/SubagentReconcile";
 import systemPrompt from "./system-prompt/index";
 import todo from "./todo/index";
 import webFetch from "./web-fetch/index";
@@ -24,13 +26,14 @@ import webSearch from "./web-search/index";
 import write from "./write/index";
 
 export type PimInlineExtension = {
-  readonly name: PimExtensionName;
+  readonly name: PimExtensionName | "_jobs";
   readonly factory: ExtensionFactory;
+  readonly hidden?: boolean;
 };
 
 export type CoreExtensionOptions = {
   /** Background subagents; omit for synchronous ones (print mode). Children get no subagent extension at all. */
-  readonly jobs?: SubagentJobs;
+  readonly jobs?: Jobs;
 };
 
 // Listed explicitly so the published package needs no directory scan.
@@ -46,6 +49,15 @@ function list(
     { name: "grep", factory: grep },
     { name: "handoff", factory: handoff },
     { name: "read", factory: read },
+    ...(options.jobs === undefined
+      ? []
+      : [
+          {
+            name: "_jobs" as const,
+            hidden: true,
+            factory: JobSession.extension(options.jobs, [SubagentReconcile]),
+          },
+        ]),
     { name: "subagent", factory: subagent(options) },
     { name: "system-prompt", factory: systemPrompt(surface) },
     { name: "todo", factory: todo },
@@ -55,14 +67,18 @@ function list(
   ];
 }
 
+function gate(extension: PimInlineExtension): InlineExtension {
+  return {
+    ...extension,
+    factory: ExtensionToggles.gate(extension.name, extension.factory),
+  };
+}
+
 function gated(
   surface?: Surface,
   options: CoreExtensionOptions = {}
 ): InlineExtension[] {
-  return list(surface, options).map(({ name, factory }) => ({
-    name,
-    factory: ExtensionToggles.gate(name, factory),
-  }));
+  return list(surface, options).map(gate);
 }
 
-export const CoreExtensions = { list, gated };
+export const CoreExtensions = { list, gate, gated };

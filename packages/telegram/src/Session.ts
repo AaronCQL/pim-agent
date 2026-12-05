@@ -4,7 +4,7 @@ import type { Api } from "grammy";
 import { rename } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
+import type { Jobs } from "#core/jobs/Jobs";
 import type { AgentRuntime } from "#core/session/AgentRuntime";
 import {
   SessionHost,
@@ -43,7 +43,7 @@ type SessionDeps = {
   readonly scheduler: TaskScheduler;
   readonly persistSettings: (patch: Partial<SessionSettings>) => Promise<void>;
   readonly getBotUsername: () => string | undefined;
-  readonly jobs?: SubagentJobs;
+  readonly jobs?: Jobs;
   /** How long `dispose` waits for the jobs message's edits. */
   readonly grace?: () => Promise<void>;
 };

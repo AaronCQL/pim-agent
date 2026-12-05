@@ -1,11 +1,11 @@
-import type { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
+import type { Jobs } from "#core/jobs/Jobs";
 import type { AgentRuntime } from "#core/session/AgentRuntime";
 import type { SurfaceName } from "./Surfaces";
 
 /** Process-wide state every surface shares. */
 export type SurfaceDeps = {
   readonly runtime: AgentRuntime;
-  readonly jobs: SubagentJobs;
+  readonly jobs: Jobs;
 };
 
 export type SurfaceHandle = {
@@ -21,10 +21,10 @@ export type Surface = {
 /** Runs every surface in one process; one failing never stops the others. */
 export class Daemon {
   private readonly surfaces: ReadonlyArray<Surface>;
-  private readonly jobs: SubagentJobs;
+  private readonly jobs: Jobs;
   private readonly live = new Map<SurfaceName, SurfaceHandle>();
 
-  public constructor(surfaces: ReadonlyArray<Surface>, jobs: SubagentJobs) {
+  public constructor(surfaces: ReadonlyArray<Surface>, jobs: Jobs) {
     this.surfaces = surfaces;
     this.jobs = jobs;
   }

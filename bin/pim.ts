@@ -11,8 +11,7 @@ import {
   CoreExtensions,
   type PimInlineExtension,
 } from "#core/extensions/CoreExtensions";
-import { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
-import { ExtensionToggles } from "#core/shared/ExtensionToggles";
+import { Jobs } from "#core/jobs/Jobs";
 import { PiHighlight } from "#core/shared/PiHighlight";
 import { PimVersion } from "#core/shared/PimVersion";
 import { Shutdown } from "#core/shared/Shutdown";
@@ -145,7 +144,7 @@ const interactive =
   parsed.print !== true &&
   process.stdin.isTTY === true &&
   process.stdout.isTTY === true;
-const jobs = interactive ? new SubagentJobs() : undefined;
+const jobs = interactive ? new Jobs() : undefined;
 const gate = new SessionGate();
 const jobsFactory: ExtensionFactory =
   jobs === undefined ? () => {} : subagentJobs({ jobs, gate });
@@ -169,8 +168,5 @@ PiHighlight.register();
 
 // Pi never applies its `enabled` filter to inline factories, so the toggle must gate inside the factory.
 await main([...themeCliArgs(cliArgs), ...cliArgs], {
-  extensionFactories: extensionFactories.map(({ name, factory }) => ({
-    name,
-    factory: ExtensionToggles.gate(name, factory),
-  })),
+  extensionFactories: extensionFactories.map(CoreExtensions.gate),
 });

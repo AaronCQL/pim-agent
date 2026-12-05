@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
 
-import { JobLine } from "#core/extensions/subagent/JobLine";
+import { JobLine } from "#core/jobs/JobLine";
 import { SessionRegistry } from "#core/session/SessionRegistry";
 import type { ToolDiff } from "#core/shared/DiffLines";
 import { SubagentLogs } from "#core/shared/SubagentLogs";

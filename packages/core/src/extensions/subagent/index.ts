@@ -1,13 +1,13 @@
 import type {
   AgentToolResult,
   AgentToolUpdateCallback,
-  BoundaryResult,
-  BoundaryState,
   ExtensionAPI,
   ExtensionContext,
   ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 
+import { JobLine } from "../../jobs/JobLine";
+import { Jobs, type JobView } from "../../jobs/Jobs";
 import { Format } from "../../shared/Format";
 import { Json } from "../../shared/Json";
 import { SubagentLogs } from "../../shared/SubagentLogs";
@@ -16,15 +16,15 @@ import { subagentView } from "./render";
 import {
   subagentSchema,
   syncSubagentSchema,
+  type StatusDetails,
   type SubagentInput,
   type SubagentToolDetails,
 } from "./schema";
-import { JobLine } from "./JobLine";
-import { JobMessage } from "./JobMessage";
 import { LongCache } from "./LongCache";
 import { SubagentChoice } from "./SubagentChoice";
-import type { JobView, SubagentJobs } from "./SubagentJobs";
 import { SubagentReconcile } from "./SubagentReconcile";
+import { SubagentResult } from "./SubagentResult";
+import { SubagentWorker } from "./SubagentWorker";
 import {
   runSubagent,
   startSubagent,
@@ -35,14 +35,12 @@ import {
 
 export type SubagentOptions = {
   /** Omit to run every spawn synchronously, as in print mode. */
-  readonly jobs?: SubagentJobs;
+  readonly jobs?: Jobs;
   /** Defaults to a pi SDK session. */
   readonly createSession?: CreateSubagentSession;
 };
 
 type Result = AgentToolResult<SubagentToolDetails>;
-
-type ParentSession = ExtensionContext["sessionManager"];
 
 const SHARED =
   "Subagents inherit the active tools, except subagent, and run on the model and thinking level this session sets for them; output is capped at 32KB.";
@@ -93,27 +91,40 @@ function list(jobs: readonly JobView[], now: number): string {
       ].join("\n");
 }
 
+function statusDetails(views: readonly JobView[]): StatusDetails["jobs"] {
+  return views.map((job) => ({
+    id: job.id,
+    handle: job.handle,
+    title: job.title,
+    startedAt: job.startedAt,
+    turns: job.turns,
+    cost: job.cost,
+    contextTokens: job.contextTokens,
+    contextWindow: job.contextWindow,
+  }));
+}
+
 function status(
-  jobs: SubagentJobs,
+  jobs: Jobs,
   parentSessionId: string,
   input: SubagentInput
 ): Result {
   if (input.id === undefined) {
-    const found = jobs.list(parentSessionId);
+    const found = jobs.list(parentSessionId, SubagentWorker.scope.kind);
     return {
       content: text(list(found, jobs.now())),
-      details: { action: "status", jobs: found },
+      details: { action: "status", jobs: statusDetails(found) },
     };
   }
-  const job = jobs.resolve(parentSessionId, input.id);
+  const job = jobs.resolve(parentSessionId, input.id, SubagentWorker.scope);
   return {
-    content: text(jobs.peek(parentSessionId, input.id)),
-    details: { action: "status", jobs: [job], id: input.id },
+    content: text(jobs.peek(parentSessionId, input.id, SubagentWorker.scope)),
+    details: { action: "status", jobs: statusDetails([job]), id: input.id },
   };
 }
 
 async function stop(
-  jobs: SubagentJobs,
+  jobs: Jobs,
   parentSessionId: string,
   input: SubagentInput
 ): Promise<Result> {
@@ -134,23 +145,28 @@ async function stop(
       `{"action":"stop","id":"${target}","reason":"no longer needed"}`
     );
   }
-  const result = await jobs.stop(parentSessionId, target, {
-    by: "agent",
-    reason: input.reason,
-  });
+  const result = await jobs.stop(
+    parentSessionId,
+    target,
+    {
+      by: "agent",
+      reason: input.reason,
+    },
+    SubagentWorker.scope
+  );
   return {
     content: text(result.content),
     details: {
       action: "stop",
       jobIds: [result.details.jobId],
       reason: input.reason,
-      result: result.details,
+      result: SubagentResult.detailsOf(result)!,
     },
   };
 }
 
 async function steer(
-  jobs: SubagentJobs,
+  jobs: Jobs,
   parentSessionId: string,
   input: SubagentInput
 ): Promise<Result> {
@@ -170,42 +186,17 @@ async function steer(
       `{"action":"steer","id":"${input.id}","message":"..."}`
     );
   }
-  const job = await jobs.steer(parentSessionId, input.id, input.message);
+  const job = await jobs.steer(
+    parentSessionId,
+    input.id,
+    input.message,
+    SubagentWorker.scope
+  );
   return {
     content: text(
       `Sent to job ${job.handle}; it reads it before its next step.`
     ),
     details: { action: "steer", jobId: job.id, message: input.message },
-  };
-}
-
-/** A turn boundary appends the held job messages that are not on the branch yet, and continues the run if one wakes. */
-function boundary(
-  jobs: SubagentJobs,
-  event: BoundaryState,
-  session: ParentSession
-): BoundaryResult | undefined {
-  if (event.outcome !== "completed") {
-    return undefined;
-  }
-  const due = jobs.due(session.getSessionId(), (message) =>
-    JobMessage.placement(session, message)
-  );
-  if (due.length === 0) {
-    return undefined;
-  }
-  return {
-    entries: [
-      ...event.entries,
-      ...due.map(({ message }) => ({
-        type: "custom_message" as const,
-        customType: message.customType,
-        content: message.content,
-        display: message.display,
-        details: message.details,
-      })),
-    ],
-    ...(due.some((delivery) => delivery.wake) ? { continue: true } : {}),
   };
 }
 
@@ -251,10 +242,12 @@ export default function (options: SubagentOptions = {}): ExtensionFactory {
       }
       const job = jobs.spawn(ctx.sessionManager.getSessionId(), {
         callId,
-        prompt,
-        lastHandle: SubagentReconcile.lastHandle(entries),
+        lastHandle: Jobs.lastHandle(entries),
         start: (onChange) =>
-          startSubagent(prompt, parent, { ...run, onChange }),
+          SubagentWorker.of(
+            prompt,
+            startSubagent(prompt, parent, { ...run, onChange })
+          ),
       });
       return {
         content: text(`Started job ${job.handle}. ${WAIT_HINT}`),
@@ -307,43 +300,15 @@ export default function (options: SubagentOptions = {}): ExtensionFactory {
       return;
     }
 
-    let reconciling = Promise.resolve();
-    const reconcile = (session: ParentSession): Promise<void> => {
-      reconciling = reconciling
-        .then(() => SubagentReconcile.run(jobs, session))
-        .catch((err: unknown) => {
-          console.warn("[subagent] reconcile failed:", err);
-        });
-      return reconciling;
-    };
-
-    /** Reconciles, then retries the held messages, a macrotask after the event. */
-    const retry = (_event: unknown, ctx: ExtensionContext): void => {
-      const session = ctx.sessionManager;
-      setTimeout(() => {
-        void reconcile(session).then(() => jobs.flush(session.getSessionId()));
-      }, 0);
-    };
-
-    pi.on("session_start", async (_event, ctx) => {
-      await reconcile(ctx.sessionManager);
-    });
-    pi.on("turn_end", (event, ctx) =>
-      boundary(jobs, event, ctx.sessionManager)
-    );
-    pi.on("agent_before_settle", (event, ctx) =>
-      boundary(jobs, event, ctx.sessionManager)
-    );
     pi.on("before_provider_request", (event, ctx) =>
       ctx.model !== undefined &&
       LongCache.supports(ctx.model) &&
-      jobs.hasRunning(ctx.sessionManager.getSessionId())
+      jobs.hasRunning(
+        ctx.sessionManager.getSessionId(),
+        SubagentWorker.scope.kind
+      )
         ? LongCache.extend(event.payload)
         : undefined
     );
-    pi.on("agent_settled", retry);
-    pi.on("session_compact", retry);
-    pi.on("session_compact_failed", retry);
-    pi.on("session_tree", retry);
   };
 }

@@ -8,10 +8,8 @@ import {
   parent,
 } from "#core/extensions/subagent/fixtures/session";
 import { startSubagent } from "#core/extensions/subagent/subagent";
-import {
-  SubagentJobs,
-  type JobView,
-} from "#core/extensions/subagent/SubagentJobs";
+import { SubagentWorker } from "#core/extensions/subagent/SubagentWorker";
+import { Jobs } from "#core/jobs/Jobs";
 import type { SessionHost } from "#core/session/SessionHost";
 import { SessionRegistry } from "#core/session/SessionRegistry";
 import { until } from "#core/shared/fixtures/wait";
@@ -44,7 +42,7 @@ let agentDir: string;
 let previousAgentDir: string | undefined;
 let previousPimHome: string | undefined;
 let modelServer: ReturnType<typeof Bun.serve> | undefined;
-let jobs: SubagentJobs;
+let jobs: Jobs;
 let registry: SessionRegistry;
 let gateway: WsGateway;
 let probes: ProbeClient[] = [];
@@ -172,7 +170,7 @@ async function connect(sessionId?: string): Promise<ProbeClient> {
   return probe;
 }
 
-function jobsIn(event: ServerEvent): readonly JobView[] | undefined {
+function jobsIn(event: ServerEvent) {
   return event.type === "jobs" ? event.jobs : undefined;
 }
 
@@ -186,8 +184,9 @@ function running(probe: ProbeClient, from: number): Promise<ServerEvent> {
 function reading(probe: ProbeClient, from: number): Promise<ServerEvent> {
   return probe.waitFor(
     (event) =>
-      jobsIn(event)?.some((job) => job.id === CALL_ID && job.turns > 0) ===
-      true,
+      jobsIn(event)?.some(
+        (job) => job.id === CALL_ID && (job.turns ?? 0) > 0
+      ) === true,
     { from }
   );
 }
@@ -289,7 +288,7 @@ beforeEach(async () => {
       },
     })
   );
-  jobs = new SubagentJobs();
+  jobs = new Jobs();
   await serve();
 });
 
@@ -419,6 +418,42 @@ test("cancel stops the jobs of an idle session, and their result says the user s
   expect(again).toMatchObject({ success: false, error: "nothing to cancel" });
 });
 
+test("rejects a subagent watch on a running non-subagent job", async () => {
+  const probe = await connect();
+  const parentId = probe.sessionId!;
+  const callId = "call_bash";
+  const stopped = Promise.withResolvers<void>();
+  jobs.spawn(parentId, {
+    callId,
+    lastHandle: 0,
+    start: () => ({
+      kind: "bash",
+      title: "fake work",
+      settled: stopped.promise,
+      stop: () => stopped.resolve(),
+      detail: () => "fake detail",
+      result: (details) => ({
+        customType: "bash_result",
+        content: "done",
+        display: true,
+        details,
+      }),
+    }),
+  });
+
+  try {
+    await probe.waitFor(
+      (event) => jobsIn(event)?.some((job) => job.id === callId) === true
+    );
+    expect(await probe.watchSubagent(callId)).toMatchObject({
+      success: false,
+      error: `no subagent log for call ${callId}`,
+    });
+  } finally {
+    await jobs.stop(parentId, callId, { by: "agent" });
+  }
+});
+
 test("watches a running job's child log as it grows", async () => {
   childStart = gate();
   const probe = await connect();
@@ -489,13 +524,15 @@ test("refuses to reload while a session served elsewhere in the process runs a j
   const elsewhere = "telegram-chat-session";
   jobs.spawn(elsewhere, {
     callId: "call_elsewhere",
-    prompt: TASK,
     lastHandle: 0,
     start: (onChange) =>
-      startSubagent("call_elsewhere", parent, {
-        createSession: async () => new HeldSession(),
-        onChange,
-      }),
+      SubagentWorker.of(
+        TASK,
+        startSubagent("call_elsewhere", parent, {
+          createSession: async () => new HeldSession(),
+          onChange,
+        })
+      ),
   });
 
   const refused = await probe.send({ type: "reload" });

@@ -15,16 +15,8 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 
-import {
-  JobMessage,
-  type Placement,
-} from "#core/extensions/subagent/JobMessage";
-import type {
-  JobDeliverer,
-  JobDelivery,
-  JobView,
-  SubagentJobs,
-} from "#core/extensions/subagent/SubagentJobs";
+import { JobMessage, type Placement } from "#core/jobs/JobMessage";
+import type { JobDeliverer, JobDelivery, JobView, Jobs } from "#core/jobs/Jobs";
 import { SubagentNotice } from "#core/extensions/subagent/SubagentNotice";
 import { SubagentResult } from "#core/extensions/subagent/SubagentResult";
 import { Errors } from "#core/shared/Errors";
@@ -35,8 +27,8 @@ import { JobsWidget } from "./JobsWidget";
 import { SubagentNoticeRenderer } from "./SubagentNoticeRenderer";
 import { SubagentResultRenderer } from "./SubagentResultRenderer";
 
-export type SubagentJobsOptions = {
-  readonly jobs: SubagentJobs;
+export type JobsExtensionOptions = {
+  readonly jobs: Jobs;
   readonly gate: SessionGate;
   readonly now?: () => number;
   readonly every?: Every;
@@ -65,7 +57,7 @@ type Queued = {
 };
 
 type Shared = {
-  readonly jobs: SubagentJobs;
+  readonly jobs: Jobs;
   readonly gate: SessionGate;
   readonly now: () => number;
   readonly every: Every;
@@ -364,7 +356,7 @@ function open(
 
 /** Delivers background subagent results and notices into the session, shows running jobs, and stops them on Escape or when the session is left. */
 export default function subagentJobs(
-  options: SubagentJobsOptions
+  options: JobsExtensionOptions
 ): ExtensionFactory {
   const shared: Shared = {
     jobs: options.jobs,

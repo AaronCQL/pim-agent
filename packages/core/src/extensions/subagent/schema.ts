@@ -1,9 +1,9 @@
 import { type Static, Type } from "typebox";
 
+import type { JobView } from "../../jobs/Jobs";
 import type { ProcOwner } from "../../shared/Proc";
 import { StringEnum } from "../../shared/StringEnum";
 import type { SubagentDetails } from "./subagent";
-import type { JobView } from "./SubagentJobs";
 import type { SubagentResultDetails } from "./SubagentResult";
 
 export const SUBAGENT_ACTIONS = ["spawn", "status", "stop", "steer"] as const;
@@ -66,7 +66,17 @@ export type SpawnDetails = {
 
 export type StatusDetails = {
   readonly action: "status";
-  readonly jobs: readonly JobView[];
+  readonly jobs: readonly Pick<
+    JobView,
+    | "id"
+    | "handle"
+    | "title"
+    | "startedAt"
+    | "turns"
+    | "cost"
+    | "contextTokens"
+    | "contextWindow"
+  >[];
   readonly id?: string;
 };
 

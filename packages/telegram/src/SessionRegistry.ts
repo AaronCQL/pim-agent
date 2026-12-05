@@ -2,7 +2,7 @@ import type { Api } from "grammy";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
+import type { Jobs } from "#core/jobs/Jobs";
 import { AgentRuntime } from "#core/session/AgentRuntime";
 import { SessionCache } from "#core/session/SessionCache";
 import { Fs } from "#core/shared/Fs";
@@ -20,7 +20,7 @@ export class SessionRegistry {
   private readonly api: Api;
   private readonly scheduler: TaskScheduler;
   private readonly runtime: AgentRuntime;
-  private readonly jobs: SubagentJobs | undefined;
+  private readonly jobs: Jobs | undefined;
   private readonly cache = new SessionCache<Session>();
   private settings: Map<string, SessionSettings> = new Map();
   private initialized = false;
@@ -32,7 +32,7 @@ export class SessionRegistry {
     api: Api,
     scheduler: TaskScheduler,
     runtime: AgentRuntime,
-    jobs?: SubagentJobs
+    jobs?: Jobs
   ) {
     this.config = config;
     this.api = api;

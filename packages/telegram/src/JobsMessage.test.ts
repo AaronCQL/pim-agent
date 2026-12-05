@@ -1,7 +1,7 @@
 import { GrammyError, type Api } from "grammy";
 import { afterAll, expect, spyOn, test } from "bun:test";
 
-import type { JobView } from "#core/extensions/subagent/SubagentJobs";
+import type { JobView } from "#core/jobs/Jobs";
 import type { Every } from "#core/shared/Timers";
 import { JobsMessage } from "./JobsMessage";
 
@@ -101,6 +101,7 @@ class ManualTicker {
 
 function job(overrides: Partial<JobView> = {}): JobView {
   return {
+    kind: "subagent",
     id: "call-1",
     handle: "j1",
     title: "Review the parser",

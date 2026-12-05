@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 
+import { Jobs } from "../../jobs/Jobs";
 import {
   startParent,
   type Parent,
   type Reply,
 } from "../subagent/fixtures/parent";
-import { SubagentJobs } from "../subagent/SubagentJobs";
 import { usePimHome } from "../../shared/fixtures/home";
 import handoff from "./index";
 
@@ -28,7 +28,7 @@ const handOff: Reply = {
 
 async function start(replies: readonly Reply[]): Promise<Parent> {
   const parent = await startParent({
-    jobs: new SubagentJobs(),
+    jobs: new Jobs(),
     script: (_request, index) => replies[index] ?? { text: "ok" },
     extensions: [handoff],
   });

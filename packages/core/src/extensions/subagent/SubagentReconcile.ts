@@ -1,10 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { JobMessage } from "../../jobs/JobMessage";
+import type { Jobs } from "../../jobs/Jobs";
 import { Proc } from "../../shared/Proc";
 import { SubagentLogs } from "../../shared/SubagentLogs";
-import { JobLine } from "./JobLine";
 import { spawnOf, type JobOwner, type SpawnDetails } from "./schema";
-import type { SubagentJobs } from "./SubagentJobs";
 import { SubagentResult } from "./SubagentResult";
 
 type ParentSession = ExtensionContext["sessionManager"];
@@ -41,19 +41,11 @@ function spawns(entries: Entries): readonly SpawnDetails[] {
   });
 }
 
-/** The highest `jN` any spawn in `entries` was given; 0 for none. */
-function lastHandle(entries: Entries): number {
-  return Math.max(
-    0,
-    ...spawns(entries).map((spawn) => JobLine.handleNumber(spawn.handle))
-  );
-}
-
 /** Hands `jobs` a result for every spawn on the branch whose job is gone without one. */
-async function run(jobs: SubagentJobs, session: ParentSession): Promise<void> {
+async function run(jobs: Jobs, session: ParentSession): Promise<void> {
   const parentSessionId = session.getSessionId();
   const branch = session.getBranch();
-  const answered = new Set(branch.map(SubagentResult.jobIdOf));
+  const answered = new Set(branch.map(JobMessage.resultJobIdOf));
   const lost = spawns(branch).filter(
     (spawn) =>
       !answered.has(spawn.jobId) &&
@@ -84,4 +76,4 @@ async function run(jobs: SubagentJobs, session: ParentSession): Promise<void> {
   }
 }
 
-export const SubagentReconcile = { owner, lastHandle, run };
+export const SubagentReconcile = { kind: "subagent", owner, run } as const;

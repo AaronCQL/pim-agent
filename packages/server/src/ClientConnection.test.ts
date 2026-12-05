@@ -133,6 +133,7 @@ class FakeStream implements AttachableStream {
   public jobs(...ids: readonly string[]): void {
     const jobs = ids.map((id, at) => ({
       id,
+      kind: "subagent" as const,
       handle: `j${at + 1}`,
       title: "find every call site",
       startedAt: 0,

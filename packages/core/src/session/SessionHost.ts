@@ -24,16 +24,12 @@ import {
   CoreExtensions,
   type CoreExtensionOptions,
 } from "../extensions/CoreExtensions";
-import { JobMessage, type Placement } from "../extensions/subagent/JobMessage";
+import { JobMessage, type Placement } from "../jobs/JobMessage";
 import {
   SubagentChoice,
   type SubagentChoicePatch,
 } from "../extensions/subagent/SubagentChoice";
-import type {
-  JobDelivery,
-  JobView,
-  SubagentJobs,
-} from "../extensions/subagent/SubagentJobs";
+import type { JobDelivery, JobView, Jobs } from "../jobs/Jobs";
 import { Directories } from "../shared/Directories";
 import { ModelId } from "../shared/ModelId";
 import { FuzzyMatcher, type FuzzyCandidate } from "../shared/FuzzyMatcher";
@@ -116,7 +112,7 @@ export type SessionHostDeps = {
   /** Extension UI sink, read per call. Omit for pi's no-op UI; pi fixes the mode at bind time. */
   readonly ui?: () => SessionUi | undefined;
   /** Background subagents for the main agent; omit for synchronous ones. */
-  readonly jobs?: SubagentJobs;
+  readonly jobs?: Jobs;
   /** Runs a turn the host starts itself, when a finished job wakes the agent. Defaults to `run`. A user stop while it waits makes the work append without a turn. */
   readonly runWake?: (
     work: (agent: AgentSession) => Promise<void>

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
 import { runBashCommand } from "#core/extensions/bash/run";
-import { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
+import { Jobs } from "#core/jobs/Jobs";
 import { until } from "#core/shared/fixtures/wait";
 import { SpillCache } from "#core/shared/SpillCache";
 import { Daemon } from "../Daemon";
@@ -26,7 +26,7 @@ const daemon = new Daemon(
       }),
     },
   ],
-  new SubagentJobs()
+  new Jobs()
 );
 const served = serve(daemon);
 

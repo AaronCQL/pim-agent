@@ -8,6 +8,7 @@ import type { ServerEvent } from "#protocol/ServerEvent";
 import { SessionStore } from "../session/SessionStore";
 import { mountPoint } from "../test/dom";
 import { job, jobs } from "../test/jobs";
+import { SubagentModal } from "../transcript/SubagentModal";
 import { JobsDock } from "./JobsDock";
 
 type Command = { readonly type: string } & Record<string, unknown>;
@@ -148,6 +149,27 @@ test("a job's context turns amber past 40% and red from 70%", () => {
   expect(host.textContent).not.toContain("⚠");
 });
 
+test("a non-subagent row is visible but cannot open a subagent watch", () => {
+  const { store } = connected();
+  feed(
+    store,
+    jobs({
+      id: "other",
+      handle: "j7",
+      kind: "bash",
+      title: "fake work",
+      startedAt: Date.now(),
+    })
+  );
+  const host = paint(store);
+
+  const button = host.querySelector<HTMLButtonElement>("li > button")!;
+  expect(button.textContent).toContain("j7");
+  expect(button.disabled).toBe(true);
+  button.click();
+  expect(store.state.subagent).toBeUndefined();
+});
+
 test("the elapsed time follows the clock, not the next list", () => {
   jest.useFakeTimers();
   setSystemTime(new Date(10_000));
@@ -173,16 +195,42 @@ test("a server clock ahead of this one reads zero, not a negative time", () => {
   expect(rows(host)[0]!.querySelector(".tabular-nums")!.textContent).toBe("0s");
 });
 
-test("clicking a row watches that job's log", async () => {
+test("a pre-T13 jobs frame opens a live subagent watch", async () => {
   const { store, sent } = connected();
-  feed(store, jobs(job("call_a"), job("call_b")));
-  const host = paint(store);
+  feed(store, {
+    type: "jobs",
+    jobs: [
+      job("call_a"),
+      {
+        id: "call_b",
+        handle: "j2",
+        title: "legacy task",
+        startedAt: Date.now(),
+        turns: 1,
+        cost: 0,
+      },
+    ],
+  });
+  const host = mountPoint();
+  render(
+    () => (
+      <>
+        <JobsDock store={store} />
+        <SubagentModal store={store} />
+      </>
+    ),
+    host
+  );
+  flush();
 
   rows(host)[1]!.click();
   await Promise.resolve();
   flush();
 
   expect(store.state.subagent?.callId).toBe("call_b");
+  const header = host.querySelector("dialog[aria-label='Subagent'] header");
+  expect(header?.querySelector("[aria-label='Running']")).not.toBeNull();
+  expect(header?.textContent).toContain("j2");
   expect(sent).toEqual([
     {
       type: "watch_subagent",

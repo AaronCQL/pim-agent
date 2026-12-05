@@ -1,4 +1,4 @@
-import type { JobView } from "#core/extensions/subagent/SubagentJobs";
+import type { JobView } from "#core/jobs/Jobs";
 import type { JobState } from "#core/extensions/subagent/JobState";
 import type { DirectoryListing } from "#core/shared/Directories";
 import type { CommitResult, GitBranch } from "#core/shared/Git";
@@ -19,6 +19,10 @@ import type {
 } from "./Diff";
 
 export type SessionStatus = "idle" | "thinking" | "streaming" | "tool";
+
+/** Older daemons omit `kind`; all their jobs are subagents. */
+export type WireJobView = Omit<JobView, "kind"> &
+  Partial<Pick<JobView, "kind">>;
 
 export type TurnStats = {
   readonly inputTokens: number;
@@ -227,8 +231,8 @@ export type EphemeralEvent =
       readonly events: readonly DurableEvent[];
     }
   | { readonly type: "turn_end"; readonly stats: TurnStats }
-  /** The session's running background subagents, oldest first; replaces the previous list. */
-  | { readonly type: "jobs"; readonly jobs: readonly JobView[] }
+  /** The session's running background jobs, oldest first; replaces the previous list. */
+  | { readonly type: "jobs"; readonly jobs: readonly WireJobView[] }
   /** Markdown from an extension; not written to the session. */
   | {
       readonly type: "ui_notice";

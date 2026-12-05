@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
+import { ExtensionToggles } from "../shared/ExtensionToggles";
+import { usePimHome } from "../shared/fixtures/home";
 import { EventLog } from "./EventLog";
 import { SessionHost, type SessionHostDeps } from "./SessionHost";
 import { SessionLease } from "./SessionLease";
@@ -20,7 +22,8 @@ import {
   parent,
 } from "../extensions/subagent/fixtures/session";
 import { startSubagent } from "../extensions/subagent/subagent";
-import { SubagentJobs } from "../extensions/subagent/SubagentJobs";
+import { SubagentWorker } from "../extensions/subagent/SubagentWorker";
+import { Jobs } from "../jobs/Jobs";
 import type { SubagentResultMessage } from "../extensions/subagent/SubagentResult";
 
 const MODEL_ID = "test/echo";
@@ -723,8 +726,58 @@ test("a host's own turns and out-of-turn writes are never foreign", async () => 
   warnings.mockRestore();
 });
 
+describe("job session hooks", () => {
+  usePimHome("pim-job-session-hooks-");
+
+  test("loads the hidden hooks once per event with a jobs host, even with subagent disabled", async () => {
+    await ExtensionToggles.setDisabled("subagent", true);
+    const events = [
+      "session_start",
+      "turn_end",
+      "agent_before_settle",
+      "agent_settled",
+      "session_compact",
+      "session_compact_failed",
+      "session_tree",
+    ];
+    const withJobs = await (
+      await buildHost({ jobs: new Jobs() })
+    ).ensureAgent();
+    const withoutJobs = await (await buildHost()).ensureAgent();
+
+    function handlerCounts(agent: typeof withJobs, hasJobs: boolean): number[] {
+      expect(agent.getToolDefinition("subagent")).toBeUndefined();
+      const { extensions, errors } = agent.resourceLoader.getExtensions();
+      expect(errors).toEqual([]);
+      const hooks = extensions.filter(({ path }) => path === "<inline:_jobs>");
+      expect(hooks.map(({ hidden }) => hidden)).toEqual(hasJobs ? [true] : []);
+      if (hasJobs) {
+        for (const event of events) {
+          expect(hooks[0]?.handlers.get(event)).toHaveLength(1);
+        }
+      }
+      return events.map((event) =>
+        extensions.reduce(
+          (count, extension) =>
+            count + (extension.handlers.get(event)?.length ?? 0),
+          0
+        )
+      );
+    }
+
+    const baseline = handlerCounts(withoutJobs, false);
+    const expected = baseline.map((count) => count + 1);
+    expect(handlerCounts(withJobs, true)).toEqual(expected);
+
+    await withJobs.reload();
+    await withoutJobs.reload();
+    expect(handlerCounts(withoutJobs, false)).toEqual(baseline);
+    expect(handlerCounts(withJobs, true)).toEqual(expected);
+  });
+});
+
 describe("background subagent jobs", () => {
-  const jobsInUse: SubagentJobs[] = [];
+  const jobsInUse: Jobs[] = [];
 
   afterEach(async () => {
     await Promise.all(jobsInUse.map((jobs) => jobs.stopEverything()));
@@ -733,7 +786,7 @@ describe("background subagent jobs", () => {
 
   async function jobHost(
     overrides: Partial<SessionHostDeps> = {},
-    jobs = new SubagentJobs()
+    jobs = new Jobs()
   ) {
     jobsInUse.push(jobs);
     const host = await buildHost({ jobs, lease: "daemon", ...overrides });
@@ -745,13 +798,15 @@ describe("background subagent jobs", () => {
     ): Promise<FakeSession> => {
       jobs.spawn(id, {
         callId,
-        prompt: `task ${callId}`,
         lastHandle: 0,
         start: (onChange) =>
-          startSubagent(`task ${callId}`, parent, {
-            createSession: async () => session,
-            onChange,
-          }),
+          SubagentWorker.of(
+            `task ${callId}`,
+            startSubagent(`task ${callId}`, parent, {
+              createSession: async () => session,
+              onChange,
+            })
+          ),
       });
       await until(() => session.promptCalls === 1, "the child prompt");
       return session;
@@ -1093,7 +1148,7 @@ describe("background subagent jobs", () => {
     const grace = Promise.withResolvers<void>();
     const { host, jobs, id, spawnStubborn } = await jobHost(
       {},
-      new SubagentJobs({ grace: () => grace.promise })
+      new Jobs({ grace: () => grace.promise })
     );
     const stubborn = new FakeSession(() => new Promise(() => {}));
     await spawnStubborn("call-1", stubborn);
@@ -1119,7 +1174,7 @@ describe("background subagent jobs", () => {
 test("a registry hands its jobs to its hosts and keeps their sessions cached", async () => {
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
-  const jobs = new SubagentJobs();
+  const jobs = new Jobs();
   const registry = new SessionRegistry({
     defaults: { cwd: tmp, model: MODEL_ID },
     agentDir,
@@ -1132,10 +1187,12 @@ test("a registry hands its jobs to its hosts and keeps their sessions cached", a
     const session = new HeldSession();
     jobs.spawn(busy.sessionId!, {
       callId: "call-1",
-      prompt: "task",
       lastHandle: 0,
       start: () =>
-        startSubagent("task", parent, { createSession: async () => session }),
+        SubagentWorker.of(
+          "task",
+          startSubagent("task", parent, { createSession: async () => session })
+        ),
     });
 
     await registry.create({ cwd: tmp });

@@ -1,6 +1,7 @@
-import { Format, type ContextFill } from "../../shared/Format";
-import type { Span, Tone } from "../../view/ViewBlock";
-import type { JobView } from "./SubagentJobs";
+import { Format, type ContextFill } from "../shared/Format";
+import type { Span, Tone } from "../view/ViewBlock";
+import type { JobUsage } from "./JobWorker";
+import type { JobView } from "./Jobs";
 
 /** One running job as single-line display parts; every surface paints these. */
 export type JobLineParts = {
@@ -11,12 +12,7 @@ export type JobLineParts = {
   readonly elapsed: string;
 };
 
-export type JobUsage = {
-  readonly turns: number;
-  readonly cost: number;
-  readonly contextTokens?: number | undefined;
-  readonly contextWindow?: number | undefined;
-};
+export type ContextUsage = Pick<JobUsage, "contextTokens" | "contextWindow">;
 
 const HANDLE = /^j(\d+)$/u;
 /** Between a job row's stats, on every surface. */
@@ -40,7 +36,7 @@ function oneLine(text: string): string {
 }
 
 /** The share of its context window the job fills, when both are known. */
-function share(usage: JobUsage): number | undefined {
+function share(usage: ContextUsage): number | undefined {
   const { contextTokens, contextWindow } = usage;
   return contextWindow === undefined ||
     contextWindow <= 0 ||
@@ -50,18 +46,18 @@ function share(usage: JobUsage): number | undefined {
 }
 
 /** How full the job's context is, when both sides are known. */
-function fill(usage: JobUsage): ContextFill | undefined {
+function fill(usage: ContextUsage): ContextFill | undefined {
   const filled = share(usage);
   return filled === undefined ? undefined : Format.contextFill(filled * 100);
 }
 
 /** The tone every surface paints the context share in, as full as it is. */
-function tone(usage: JobUsage): Tone | undefined {
+function tone(usage: ContextUsage): Tone | undefined {
   const filled = fill(usage);
   return filled === undefined ? undefined : FILL_TONES[filled];
 }
 
-function context(usage: JobUsage): readonly Span[] {
+function context(usage: ContextUsage): readonly Span[] {
   const filled = share(usage);
   if (filled === undefined) {
     return [];
@@ -76,10 +72,12 @@ function context(usage: JobUsage): readonly Span[] {
 }
 
 /** `4 turns`, `$0.12`, then `5.0%/1.0M` when the context is known, toned by how full it is. */
-function usage(job: JobUsage): readonly Span[] {
+function usage(job: Partial<JobUsage>): readonly Span[] {
   return [
-    { text: Format.count(job.turns, "turn") },
-    { text: `$${job.cost.toFixed(2)}` },
+    ...(job.turns === undefined
+      ? []
+      : [{ text: Format.count(job.turns, "turn") }]),
+    ...(job.cost === undefined ? [] : [{ text: `$${job.cost.toFixed(2)}` }]),
     ...context(job),
   ];
 }

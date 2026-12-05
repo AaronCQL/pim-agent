@@ -18,7 +18,8 @@ import {
   withWindow,
 } from "#core/extensions/subagent/fixtures/session";
 import { startSubagent } from "#core/extensions/subagent/subagent";
-import { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
+import { SubagentWorker } from "#core/extensions/subagent/SubagentWorker";
+import { Jobs } from "#core/jobs/Jobs";
 import {
   SubagentResult,
   type SubagentResultDetails,
@@ -62,7 +63,7 @@ afterEach(async () => {
 async function buildSession(
   options: {
     readonly api?: Api;
-    readonly jobs?: SubagentJobs;
+    readonly jobs?: Jobs;
     readonly grace?: () => Promise<void>;
   } = {}
 ): Promise<Session> {
@@ -145,7 +146,7 @@ describe("background jobs", () => {
   let prompts: string[] = [];
   /** Stalls every reply until released. */
   let gate: PromiseWithResolvers<void> | undefined;
-  let jobs: SubagentJobs;
+  let jobs: Jobs;
   let session: Session | undefined;
 
   function sse(delta: Record<string, unknown>, finish?: string): string {
@@ -161,7 +162,7 @@ describe("background jobs", () => {
   beforeEach(async () => {
     prompts = [];
     gate = undefined;
-    jobs = new SubagentJobs();
+    jobs = new Jobs();
     server = Bun.serve({
       port: 0,
       idleTimeout: 0,
@@ -275,13 +276,15 @@ describe("background jobs", () => {
       const child = new HeldSession();
       jobs.spawn(sessionId, {
         callId,
-        prompt: `task ${callId}`,
         lastHandle: 0,
         start: (onChange) =>
-          startSubagent(`task ${callId}`, withWindow(parent, contextWindow), {
-            createSession: async () => child,
-            onChange,
-          }),
+          SubagentWorker.of(
+            `task ${callId}`,
+            startSubagent(`task ${callId}`, withWindow(parent, contextWindow), {
+              createSession: async () => child,
+              onChange,
+            })
+          ),
       });
       await until(() => child.promptCalls === 1, "the child prompt");
       return child;

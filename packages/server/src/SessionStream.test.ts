@@ -5,7 +5,7 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 
-import type { JobView } from "#core/extensions/subagent/SubagentJobs";
+import type { JobView } from "#core/jobs/Jobs";
 import { SubagentResult } from "#core/extensions/subagent/SubagentResult";
 import type { SessionHost } from "#core/session/SessionHost";
 import type { GitState } from "#core/shared/Git";
@@ -705,6 +705,7 @@ test("settles every waiting dialog when the session stops", async () => {
 
 const JOB: JobView = {
   id: "call_job",
+  kind: "subagent",
   handle: "j1",
   title: "audit the parser",
   startedAt: 1_000,
@@ -712,7 +713,7 @@ const JOB: JobView = {
   cost: 0.01,
 };
 
-function jobLists(): readonly (readonly JobView[])[] {
+function jobLists() {
   return received().flatMap((event) =>
     event.type === "jobs" ? [event.jobs] : []
   );
@@ -826,7 +827,7 @@ test("shows a call while the model writes it, paced, and the run updates that ro
   emit(writing("toolcall_delta", TOOL, { command: "ab" }));
 
   expect(calls(received())).toEqual([["tool_call", "call_w", undefined]]);
-  expect(stream.isRunning("call_w")).toBe(false);
+  expect(stream.isSubagentRunning("call_w")).toBe(false);
 
   emit(writing("toolcall_end", TOOL, { command: "abc" }));
   emit(
@@ -843,7 +844,7 @@ test("shows a call while the model writes it, paced, and the run updates that ro
     ["tool_update", "call_w", undefined],
     ["tool_update", "call_w", undefined],
   ]);
-  expect(stream.isRunning("call_w")).toBe(true);
+  expect(stream.isSubagentRunning("call_w")).toBe(false);
 });
 
 test("a subagent offers its log only once it runs, never while the model writes it", () => {
@@ -851,6 +852,7 @@ test("a subagent offers its log only once it runs, never while the model writes 
   emit(agentEvent({ type: "message_start", message: thinkingMessage("") }));
   emit(writing("toolcall_start", "subagent", spawn));
   emit(writing("toolcall_end", "subagent", spawn));
+  expect(stream.isSubagentRunning("call_w")).toBe(false);
   emit(
     agentEvent({
       type: "tool_execution_start",
@@ -864,14 +866,15 @@ test("a subagent offers its log only once it runs, never while the model writes 
     ["tool_call", "call_w", undefined],
     ["tool_update", "call_w", { jobId: "call_w" }],
   ]);
+  expect(stream.isSubagentRunning("call_w")).toBe(true);
 });
 
-test("counts a running job as a running call, so its log can be watched", () => {
+test("a running background subagent remains watchable after its tool call", () => {
   jobs = [JOB];
-  expect(stream.isRunning(JOB.id)).toBe(true);
+  expect(stream.isSubagentRunning(JOB.id)).toBe(true);
 
   jobs = [];
-  expect(stream.isRunning(JOB.id)).toBe(false);
+  expect(stream.isSubagentRunning(JOB.id)).toBe(false);
 });
 
 test("carries a job's result to the client as soon as pi appends it", async () => {

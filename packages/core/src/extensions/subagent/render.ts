@@ -1,5 +1,6 @@
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 
+import { JobLine } from "../../jobs/JobLine";
 import { Renderer } from "../../shared/Renderer";
 import type { ToolViewInput } from "../../shared/Tools";
 import type { Span, Tone, ToolView, ViewBlock } from "../../view/ViewBlock";
@@ -11,7 +12,6 @@ import type {
   SubagentToolDetails,
 } from "./schema";
 import type { SubagentDetails } from "./subagent";
-import { JobLine } from "./JobLine";
 import type { JobState } from "./JobState";
 import { SubagentNotice, type SubagentNoticeDetails } from "./SubagentNotice";
 import type { SubagentResultMessage } from "./SubagentResult";

@@ -1,4 +1,4 @@
-import { SubagentJobs } from "#core/extensions/subagent/SubagentJobs";
+import { Jobs } from "#core/jobs/Jobs";
 import { AgentRuntime } from "#core/session/AgentRuntime";
 import { Shutdown } from "#core/shared/Shutdown";
 import { Daemon, type Surface, type SurfaceDeps } from "./Daemon";
@@ -8,7 +8,7 @@ import { WebSurface } from "./WebSurface";
 
 export function build(
   args: ReadonlyArray<string>,
-  jobs: SubagentJobs
+  jobs: Jobs
 ): ReadonlyArray<Surface> {
   const deps: SurfaceDeps = { runtime: new AgentRuntime(), jobs };
   return Surfaces.parse(args).map((name) =>
@@ -27,7 +27,7 @@ export async function start(args: ReadonlyArray<string>): Promise<void> {
     return;
   }
 
-  const jobs = new SubagentJobs();
+  const jobs = new Jobs();
   await serve(new Daemon(build(args, jobs), jobs));
 }
 

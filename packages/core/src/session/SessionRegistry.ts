@@ -5,7 +5,7 @@ import {
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { SubagentJobs } from "../extensions/subagent/SubagentJobs";
+import type { Jobs } from "../jobs/Jobs";
 import { Directories } from "../shared/Directories";
 import { Pool } from "../shared/Pool";
 import type { Surface } from "../shared/Surface";
@@ -43,7 +43,7 @@ export type SessionRegistryDeps = {
   readonly systemInstruction?: () => Promise<string | undefined>;
   readonly surface?: Surface;
   /** Background subagents for every host this registry builds. */
-  readonly jobs?: SubagentJobs;
+  readonly jobs?: Jobs;
 };
 
 export type SessionCreateOptions = {
@@ -86,7 +86,7 @@ export class SessionRegistry {
   }
 
   /** Background subagents of every host this registry builds. */
-  public get jobs(): SubagentJobs | undefined {
+  public get jobs(): Jobs | undefined {
     return this.deps.jobs;
   }
 
