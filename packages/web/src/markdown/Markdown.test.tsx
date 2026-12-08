@@ -193,6 +193,30 @@ describe("Markdown", () => {
     expect(link?.getAttribute("rel")).toBe("noopener");
   });
 
+  describe("brackets with no URL", () => {
+    test.each([
+      ["see [asd] here", "see [asd] here"],
+      ["see [asd]", "see [asd]"],
+      ["a [x] (y) z", "a [x] (y) z"],
+      ["**[b]** c", "[b] c"],
+      ["a [open", "a [open"],
+      ["a [open\n\nnext", "a [opennext"],
+    ])("%p stays text", (source, text) => {
+      const view = mount(`${source}\n`);
+      expect(view.find("a")).toBeNull();
+      expect(view.text()).toBe(text);
+    });
+
+    test("emphasis inside stays", () => {
+      const view = mount("see [**b**] here\n");
+      expect(view.html()).toBe("<p>see [<strong>b</strong>] here</p>");
+    });
+
+    test("a link with an empty URL is still a link", () => {
+      expect(mount("a [x]() b\n").find("a")).not.toBeNull();
+    });
+  });
+
   test("a link still being written is marked already", () => {
     const view = mount("See [the docs](https://pi.", false);
     expect(view.find("a")?.getAttribute("target")).toBe("_blank");

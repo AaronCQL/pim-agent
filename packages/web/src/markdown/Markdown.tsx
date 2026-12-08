@@ -46,10 +46,27 @@ function addTask(data: smd.Default_Renderer_Data): void {
   data.nodes[++data.index] = task;
 }
 
-function renderer(host: HTMLElement): smd.Default_Renderer {
+// The parser opens a link at `[` before it can know one follows, and closes
+// one never given a URL as an `<a>` without `href`; that is the text it was.
+// Only a `]` that closed it is put back: one the block's end closed had none.
+function unwrapBareLink(node: Element, closedByBracket: boolean): void {
+  node.replaceWith("[", ...node.childNodes, closedByBracket ? "]" : "");
+}
+
+function renderer(
+  host: HTMLElement,
+  parser: () => smd.Parser | undefined
+): smd.Default_Renderer {
   const base = smd.default_renderer(host);
   return {
     ...base,
+    end_token: (data) => {
+      const node = data.nodes[data.index];
+      if (node?.tagName === "A" && !node.hasAttribute("href")) {
+        unwrapBareLink(node, parser()?.pending === "]");
+      }
+      base.end_token(data);
+    },
     set_attr: (data, type, value) => {
       const node = data.nodes[data.index];
       if (node?.className === "pim-task" && type === smd.CHECKED) {
@@ -218,7 +235,7 @@ export function Markdown(props: {
       if (diverged) {
         disposeButtons();
         host.replaceChildren();
-        parser = smd.parser(renderer(host));
+        parser = smd.parser(renderer(host, () => parser));
         written = "";
       }
       if (parser !== undefined) {
@@ -227,6 +244,10 @@ export function Markdown(props: {
         if (complete) {
           smd.parser_end(parser);
           parser = undefined;
+          // The parser never closes a link left open at the end.
+          for (const link of host.querySelectorAll("a:not([href])")) {
+            unwrapBareLink(link, false);
+          }
         }
       }
       if (grammars !== painted) {
