@@ -7,6 +7,7 @@ describe("Languages", () => {
     expect(Languages.resolve("ts")).toBe("typescript");
     expect(Languages.resolve("TypeScript")).toBe("typescript");
     expect(Languages.fromPath("build.zig.zon")).toBe("zig");
+    expect(Languages.fromPath("src/main.kova")).toBe("kova");
   });
 
   test("a file with no extension is looked up by its own name", () => {

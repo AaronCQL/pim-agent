@@ -30,4 +30,16 @@ describe("PiHighlight", () => {
       expect(painted).toContain(`m${word}\x1b[`);
     }
   });
+
+  test("and kova", () => {
+    initTheme("dark", false);
+    PiHighlight.register();
+
+    const source = 'pub fn main() u8 {\n    return 42 // done\n}\nlet s = "hi"';
+    const painted = highlightCode(source, "kova").join("\n");
+
+    for (const word of ["pub", "fn", "main", "u8", "42", "// done", '"hi"']) {
+      expect(painted).toContain(`m${word}\x1b[`);
+    }
+  });
 });

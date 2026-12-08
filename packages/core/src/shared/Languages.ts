@@ -75,6 +75,7 @@ const ALIASES: Readonly<Record<string, string>> = {
   patch: "diff",
   zig: "zig",
   zon: "zig",
+  kova: "kova",
 };
 
 const CANONICAL: ReadonlySet<string> = new Set(Object.values(ALIASES));

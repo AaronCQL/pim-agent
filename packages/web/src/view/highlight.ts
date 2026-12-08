@@ -75,6 +75,8 @@ const GRAMMARS: Readonly<Record<string, () => Promise<unknown>>> = {
   javascript: () => import("highlight.js/lib/languages/javascript"),
   json: () => import("highlight.js/lib/languages/json"),
   kotlin: () => import("highlight.js/lib/languages/kotlin"),
+  kova: () =>
+    import("#core/shared/Kova").then(({ Kova }) => ({ default: Kova.grammar })),
   less: () => import("highlight.js/lib/languages/less"),
   lua: () => import("highlight.js/lib/languages/lua"),
   makefile: () => import("highlight.js/lib/languages/makefile"),

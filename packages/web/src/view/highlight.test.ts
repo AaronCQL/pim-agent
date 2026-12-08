@@ -38,6 +38,39 @@ describe("Highlight.tokenize", () => {
     expect(role("// done")).toBe("comment");
   });
 
+  test("kova is coloured by pim's own grammar", async () => {
+    const source = [
+      "#c(blocks)",
+      "pub fn (p: mut Parser<C>)->feed(chunk: []u8) void!BadQuote {",
+      "    let n = List<u8>.new() // done",
+      '    out->append("took ${n.len()} in 10ms")',
+      "    if type < limit { return MAX_SIZE }",
+      "}",
+      "type Check = fn() bool",
+    ].join("\n");
+    const lines = await tokenized(source, "kova");
+    const role = (text: string) =>
+      lines.flat().find((token) => token.text === text)?.role;
+
+    expect(text(lines)).toEqual(source.split("\n"));
+    expect(role("#c")).toBe("meta");
+    expect(role("pub")).toBe("keyword");
+    expect(role("mut")).toBe("keyword");
+    expect(role("Parser")).toBe("type");
+    expect(role("u8")).toBe("type");
+    expect(role("feed")).toBe("function");
+    expect(role("new")).toBe("function");
+    expect(role("len")).toBe("function");
+    expect(role("// done")).toBe("comment");
+    expect(role('"took ${n.')).toBe("string");
+    expect(role("MAX_SIZE")).toBe("number");
+    // Only where it declares a type is `type` a keyword.
+    expect(lines[4]?.find((token) => token.text.includes("type"))?.role).toBe(
+      undefined
+    );
+    expect(lines[6]?.[0]).toEqual({ text: "type", role: "keyword" });
+  });
+
   test("an unknown language is left alone rather than guessed at", () => {
     expect(Highlight.tokenize("not code at all", undefined)).toEqual([
       [{ text: "not code at all" }],
