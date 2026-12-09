@@ -117,6 +117,7 @@ describe("SubagentEventCapture", () => {
     } as never);
 
     expect(capture.details().fullOutput).toBe("intro");
+    expect(capture.details().returnedOutput).toBe("intro");
   });
 
   test("a message still streaming reads as the entry it will become", () => {
@@ -633,7 +634,7 @@ describe("a child with background jobs", () => {
     return { closed: () => closed };
   }
 
-  test("a turn that ends waiting on a job is not the result; the turn its result wakes is", async () => {
+  test("a turn that ends waiting on a job is not the end of the run; the turn its result wakes adds to the result", async () => {
     const fake = new FakeSession(async (session) => {
       session.emit({
         type: "message_end",
@@ -653,8 +654,48 @@ describe("a child with background jobs", () => {
       createSession: async () => fake,
     });
 
-    expect(result.details.returnedOutput).toBe("The build passed.");
+    expect(result.details.returnedOutput).toBe(
+      "Started B1; waiting for it.\n\nThe build passed."
+    );
     expect(jobs.closed()).toBe(1);
+  });
+
+  test("a report survives the note a late job result draws, without the narration between tool calls", async () => {
+    const fake = new FakeSession(async (session) => {
+      session.emit({
+        type: "message_end",
+        message: assistant(["Reading the config."], { stopReason: "toolUse" }),
+      });
+      session.emit({
+        type: "message_end",
+        message: assistant(["The full report."]),
+      });
+    });
+    withJobs(fake, [
+      async () => {
+        fake.emit({
+          type: "message_end",
+          message: assistant(["Checking what B1 printed."], {
+            stopReason: "toolUse",
+          }),
+        });
+        fake.emit({
+          type: "message_end",
+          message: assistant(["B1 finished; the report stands."]),
+        });
+      },
+    ]);
+
+    const result = await runSubagent("review it", parent, {
+      createSession: async () => fake,
+    });
+
+    expect(result.content).toEqual([
+      {
+        type: "text",
+        text: "The full report.\n\nB1 finished; the report stands.",
+      },
+    ]);
   });
 
   test("stopping a child that waits on a job ends the run and closes its jobs", async () => {
@@ -712,6 +753,6 @@ describe("a child with background jobs", () => {
     });
 
     expect(fake.prompts).toEqual(["build it", "Continue the task."]);
-    expect(result.details.returnedOutput).toBe("Done.");
+    expect(result.details.returnedOutput).toBe("Waiting.\n\nDone.");
   });
 });

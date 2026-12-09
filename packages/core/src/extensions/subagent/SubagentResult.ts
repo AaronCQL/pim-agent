@@ -18,6 +18,7 @@ import { EventLog } from "../../session/EventLog";
 import type { JobState } from "./JobState";
 import {
   applyOutputCap,
+  NORMAL_ENDS,
   SubagentEventCapture,
   type SubagentDetails,
   type ToolTrace,
@@ -138,8 +139,6 @@ function of(job: SubagentIdentity, end: SubagentEnd): SubagentResultMessage {
     { ...details, state: "failed" }
   );
 }
-
-const NORMAL_ENDS = new Set(["stop", "length"]);
 
 type LoggedMessage = Extract<SessionEntry, { type: "message" }>["message"];
 

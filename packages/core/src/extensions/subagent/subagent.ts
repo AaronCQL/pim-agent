@@ -31,6 +31,8 @@ const SUBAGENT_TOOL_NAME = "subagent";
 const SUBAGENT_EXTENSION: PimExtensionName = "subagent";
 const RECENT_TOOLS = 10;
 export const UPDATE_INTERVAL_MS = 100;
+/** The stop reasons of a message that closes a turn. */
+export const NORMAL_ENDS: ReadonlySet<string> = new Set(["stop", "length"]);
 
 export type SubagentUsage = {
   readonly input: number;
@@ -58,7 +60,7 @@ export type SubagentSnapshot = {
   readonly failover?: SubagentFailover;
 };
 
-/** `returnedOutput` is the capped last message; `fullOutput` is every message. */
+/** `returnedOutput` is what the parent reads: each turn's closing message, capped. `fullOutput` is every message. */
 export type SubagentDetails = SubagentSnapshot & {
   readonly returnedOutput: string;
   readonly fullOutput: string;
@@ -440,6 +442,7 @@ function failoverNote(snapshot: SubagentSnapshot): string | undefined {
 
 export class SubagentEventCapture {
   private readonly entries: string[] = [];
+  private readonly replies: string[] = [];
   private pendingText = "";
   private updateTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly usage: MutableUsage = emptyUsage();
@@ -477,7 +480,10 @@ export class SubagentEventCapture {
 
     if (event.type === "message_end") {
       if (event.message.role === "assistant") {
-        this.commitText(MessageText.textOf(event.message.content));
+        this.commitText(
+          MessageText.textOf(event.message.content),
+          NORMAL_ENDS.has(event.message.stopReason)
+        );
         addUsage(this.usage, event.message.usage);
         this.usage.turns += 1;
         this.stopReason = event.message.stopReason;
@@ -556,7 +562,7 @@ export class SubagentEventCapture {
   }
 
   public details(): SubagentDetails {
-    const cap = applyOutputCap(this.answer());
+    const cap = applyOutputCap(this.answer().join("\n\n"));
     return {
       ...this.snapshot(),
       returnedOutput: cap.text,
@@ -566,16 +572,23 @@ export class SubagentEventCapture {
     };
   }
 
-  private answer(): string {
-    return this.pendingText === ""
-      ? (this.entries.at(-1) ?? "")
-      : this.pendingText;
+  /** A child woken after its report closes a later turn with a short note, so the last message alone can miss the report. */
+  private answer(): readonly string[] {
+    const replies =
+      this.pendingText === ""
+        ? this.replies
+        : [...this.replies, this.pendingText];
+    return replies.length > 0 ? replies : this.entries.slice(-1);
   }
 
-  private commitText(text: string): void {
+  private commitText(text: string, closesTurn: boolean): void {
     this.pendingText = "";
-    if (text !== "") {
-      this.entries.push(text);
+    if (text === "") {
+      return;
+    }
+    this.entries.push(text);
+    if (closesTurn) {
+      this.replies.push(text);
     }
   }
 
