@@ -3,7 +3,7 @@ import type {
   ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { Jobs } from "../../jobs/Jobs";
-import { WAIT_HINT } from "../../jobs/waitHint";
+import { Sleep } from "../../jobs/Sleep";
 import { Proc } from "../../shared/Proc";
 import { Images } from "../../shared/Images";
 import { SpillCache } from "../../shared/SpillCache";
@@ -99,7 +99,7 @@ export default function (pi: ExtensionAPI, jobs?: Jobs): void {
                   `Started bash job ${job.handle} (pgid ${run.pgid}).`,
                   ...BashJob.logLines(run),
                   ...run.preview(),
-                  `${WAIT_HINT} Don't rerun it. Stop it with \`kill -- -${run.pgid}\`.`,
+                  `${Sleep.hint(ctx.model)} Don't rerun it. Stop it with \`kill -- -${run.pgid}\`.`,
                 ].join("\n");
                 return { content: [{ type: "text" as const, text }], details };
               },

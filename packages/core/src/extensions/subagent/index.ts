@@ -20,7 +20,7 @@ import {
   type SubagentInput,
   type SubagentToolDetails,
 } from "./schema";
-import { WAIT_HINT } from "../../jobs/waitHint";
+import { Sleep } from "../../jobs/Sleep";
 import { SubagentChoice } from "./SubagentChoice";
 import { SubagentReconcile } from "./SubagentReconcile";
 import { SubagentResult } from "./SubagentResult";
@@ -248,7 +248,7 @@ export default function (options: SubagentOptions = {}): ExtensionFactory {
           ),
       });
       return {
-        content: text(`Started job ${job.handle}. ${WAIT_HINT}`),
+        content: text(`Started job ${job.handle}. ${Sleep.hint(ctx.model)}`),
         details: {
           action: "spawn",
           jobId: callId,

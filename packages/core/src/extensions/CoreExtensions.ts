@@ -1,10 +1,12 @@
 import type {
+  ExtensionAPI,
   ExtensionFactory,
   InlineExtension,
 } from "@earendil-works/pi-coding-agent";
 
 import { JobSession } from "../jobs/JobSession";
 import type { Jobs } from "../jobs/Jobs";
+import { Sleep } from "../jobs/Sleep";
 import {
   ExtensionToggles,
   type PimExtensionName,
@@ -42,24 +44,27 @@ function list(
   surface?: Surface,
   options: CoreExtensionOptions = {}
 ): readonly PimInlineExtension[] {
+  const { jobs } = options;
   return [
     { name: "apply-patch", factory: applyPatch },
-    { name: "bash", factory: (pi) => bash(pi, options.jobs) },
+    { name: "bash", factory: (pi) => bash(pi, jobs) },
     { name: "edit", factory: edit },
     { name: "glob", factory: glob },
     { name: "grep", factory: grep },
     { name: "handoff", factory: handoff },
     { name: "read", factory: read },
-    ...(options.jobs === undefined
+    ...(jobs === undefined
       ? []
       : [
           {
             name: "_jobs" as const,
             hidden: true,
-            factory: JobSession.extension(options.jobs, [
-              SubagentReconcile,
-              BashReconcile,
-            ]),
+            factory: (pi: ExtensionAPI) => {
+              JobSession.extension(jobs, [SubagentReconcile, BashReconcile])(
+                pi
+              );
+              Sleep.register(pi, jobs);
+            },
           },
         ]),
     { name: "subagent", factory: subagent(options) },
