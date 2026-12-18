@@ -1,5 +1,13 @@
 import { describe, expect, jest, test } from "bun:test";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  type ExtensionAPI,
+} from "@earendil-works/pi-coding-agent";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { Jobs } from "../../jobs/Jobs";
 import bashExtension from "../bash/index";
@@ -7,6 +15,7 @@ import readExtension from "../read/index";
 import {
   applyOutputCap,
   childLoaderOptions,
+  childToolNames,
   childSession,
   runSubagent,
   startSubagent,
@@ -53,6 +62,31 @@ describe("childLoaderOptions", () => {
     expect(names(new Jobs())).toContain("_jobs");
     expect(names(new Jobs())).not.toContain("subagent");
     expect(names()).not.toContain("_jobs");
+  });
+
+  test("a hosted child registers sleep whatever its parent's tools, so its own model decides", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pim-subagent-tools-"));
+    try {
+      const loader = new DefaultResourceLoader({
+        ...childLoaderOptions(dir, new Jobs()),
+        agentDir: dir,
+      });
+      await loader.reload();
+      const { session } = await createAgentSession({
+        cwd: dir,
+        agentDir: dir,
+        sessionManager: SessionManager.inMemory(dir),
+        resourceLoader: loader,
+        tools: [...childToolNames(["read", "bash", "subagent"])],
+      });
+      const names = session.getAllTools().map((tool) => tool.name);
+      session.dispose();
+
+      expect(names).toContain("sleep");
+      expect(names).not.toContain("subagent");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

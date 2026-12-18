@@ -21,6 +21,7 @@ import { Tools } from "../../shared/Tools";
 import { MessageText } from "../../session/MessageText";
 import { PlainPainter } from "../../view/PlainPainter";
 import type { Jobs } from "../../jobs/Jobs";
+import { Sleep } from "../../jobs/Sleep";
 import { CoreExtensions } from "../CoreExtensions";
 import { ChildJobs } from "./ChildJobs";
 import { formatTopLine } from "./render";
@@ -137,11 +138,16 @@ export type SubagentChild = {
   readonly stop: () => Promise<void>;
 };
 
-/** Keeps the allowlist naming only tools the child can have. */
+/** The parent's tools, less the ones a child can't have, plus `sleep`, which the child's own model switches on. */
 export function childToolNames(
   activeToolNames: readonly string[]
 ): readonly string[] {
-  return activeToolNames.filter((name) => name !== SUBAGENT_TOOL_NAME);
+  return [
+    ...new Set([
+      ...activeToolNames.filter((name) => name !== SUBAGENT_TOOL_NAME),
+      Sleep.TOOL,
+    ]),
+  ];
 }
 
 // The child inherits no registrations; without these its `tools` allowlist drops every pim tool.
