@@ -80,18 +80,46 @@ function context(usage: ContextUsage): readonly Span[] {
   ];
 }
 
-/** `4 turns`, `$0.12`, then `5.0%/1.0M` when the context is known, toned by how full it is. */
-function usage(job: Partial<JobUsage>): readonly Span[] {
-  return [
-    ...(job.waitingForReply
-      ? [{ text: "waiting for reply", tone: "warning" as const }]
-      : []),
-    ...(job.turns === undefined
-      ? []
-      : [{ text: Format.count(job.turns, "turn") }]),
-    ...(job.cost === undefined ? [] : [{ text: `$${job.cost.toFixed(2)}` }]),
-    ...context(job),
-  ];
+function activity(job: Partial<JobUsage>, now: number): string | undefined {
+  if (job.waitingForReply) {
+    return "waiting for reply";
+  }
+  const current = job.activity;
+  return (
+    current &&
+    `${current.label} for ${Format.formatElapsed(now - current.since)}`
+  );
+}
+
+function background(
+  jobs: NonNullable<JobUsage["background"]>,
+  now: number
+): string {
+  return jobs
+    .map(
+      ({ handle, startedAt, title }) =>
+        `${handle} · ${Format.formatElapsed(now - startedAt)} · ${title}`
+    )
+    .join("\n");
+}
+
+/** The current activity, turns, cost and context share. */
+function usage(job: Partial<JobUsage>, now = Date.now()): readonly Span[] {
+  const spans: Span[] = [];
+  const label = activity(job, now);
+  if (label) {
+    spans.push(
+      job.waitingForReply ? { text: label, tone: "warning" } : { text: label }
+    );
+  }
+  if (job.turns !== undefined) {
+    spans.push({ text: Format.count(job.turns, "turn") });
+  }
+  if (job.cost !== undefined) {
+    spans.push({ text: `$${job.cost.toFixed(2)}` });
+  }
+  spans.push(...context(job));
+  return spans;
 }
 
 function parts(job: JobView, now: number): JobLineParts {
@@ -100,7 +128,7 @@ function parts(job: JobView, now: number): JobLineParts {
     stats:
       job.kind === "bash"
         ? [{ text: oneLine(job.title), code: true }]
-        : usage(job),
+        : usage(job, now),
     elapsed: Format.formatElapsed(now - job.startedAt),
   };
 }
@@ -124,7 +152,7 @@ function text(job: JobView, now: number): string {
   return [
     `- ${job.handle}`,
     Format.formatElapsed(now - job.startedAt),
-    ...usage(job).map((span) => span.text),
+    ...usage(job, now).map((span) => span.text),
     oneLine(job.title),
   ].join(" · ");
 }
@@ -137,6 +165,8 @@ export const JobLine = {
   fill,
   tone,
   context,
+  activity,
+  background,
   parts,
   usage,
   text,

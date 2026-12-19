@@ -4,6 +4,7 @@ import { JobLine } from "#core/jobs/JobLine";
 import { Format } from "#core/shared/Format";
 
 import type { SessionStore } from "../session/SessionStore";
+import { Collapsible } from "../ui/Collapsible";
 import { Modal } from "../ui/Modal";
 import { createBottomPin } from "../ui/scroll";
 import { Spinner } from "../ui/Spinner";
@@ -42,6 +43,7 @@ export function SubagentModal(props: { readonly store: SessionStore }) {
   const running = createMemo(
     () => row()?.isPartial === true || job() !== undefined
   );
+  const commands = () => job()?.background ?? [];
 
   return (
     <Modal
@@ -86,10 +88,19 @@ export function SubagentModal(props: { readonly store: SessionStore }) {
             {(active) => (
               <>
                 <span class="shrink-0 font-bold">{active().handle}</span>
-                <Show when={active().waitingForReply}>
-                  <span class="shrink-0 text-amber-400">Waiting for reply</span>
-                </Show>
                 <span class="min-w-0 flex-1 truncate text-neutral-400">
+                  <Show when={JobLine.activity(active(), now())}>
+                    {(label) => (
+                      <span
+                        class={{
+                          "mr-2": true,
+                          "text-amber-400": active().waitingForReply === true,
+                        }}
+                      >
+                        {label().charAt(0).toUpperCase() + label().slice(1)}
+                      </span>
+                    )}
+                  </Show>
                   <Show when={JobLine.context(active())[0]}>
                     {(context) => <SpanText span={context()} />}
                   </Show>
@@ -103,6 +114,17 @@ export function SubagentModal(props: { readonly store: SessionStore }) {
         </div>
       }
     >
+      <Show when={commands().length > 0}>
+        <div class="shrink-0 border-b border-neutral-700 px-3 py-1 text-sm text-neutral-350">
+          <Collapsible
+            summary={Format.count(commands().length, "background command")}
+          >
+            <pre class="max-h-[20dvh] overflow-auto py-1 whitespace-pre-wrap wrap-anywhere">
+              {JobLine.background(commands(), now())}
+            </pre>
+          </Collapsible>
+        </div>
+      </Show>
       <div
         ref={pin.ref}
         class={{

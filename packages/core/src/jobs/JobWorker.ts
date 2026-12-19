@@ -11,6 +11,12 @@ export type JobUsage = {
   readonly cost: number;
   readonly contextTokens?: number | undefined;
   readonly contextWindow?: number | undefined;
+  readonly activity?: { readonly label: string; readonly since: number };
+  readonly background?: readonly {
+    readonly handle: string;
+    readonly title: string;
+    readonly startedAt: number;
+  }[];
   readonly waitingForReply?: boolean | undefined;
 };
 

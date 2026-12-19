@@ -74,6 +74,11 @@ function need(
 
 function prepareArguments(args: unknown): SubagentInput {
   const record = Json.asRecord(args);
+  // Pi's validator would coerce "true" or 1 into permission to kill jobs.
+  const force = record?.["force"];
+  if (force !== undefined && force !== null && typeof force !== "boolean") {
+    throw new Error('subagent "force" must be a boolean.');
+  }
   return (
     record !== undefined && record["action"] === undefined && "prompt" in record
       ? { ...record, action: "spawn" }
@@ -101,6 +106,8 @@ function statusDetails(views: readonly JobView[]): StatusDetails["jobs"] {
     contextTokens: job.contextTokens,
     contextWindow: job.contextWindow,
     waitingForReply: job.waitingForReply,
+    ...(job.activity === undefined ? {} : { activity: job.activity }),
+    ...(job.background === undefined ? {} : { background: job.background }),
   }));
 }
 
@@ -144,6 +151,18 @@ async function stop(
       "why you are stopping it, in a few words",
       `{"action":"stop","id":"${target}","reason":"no longer needed"}`
     );
+  }
+  if (input.force !== true) {
+    const job = jobs.resolve(parentSessionId, target, SubagentWorker.scope);
+    if (job.background?.length) {
+      throw new Error(
+        [
+          `Refused to stop ${job.handle}: stopping it would kill its running background bash jobs and discard their results:`,
+          JobLine.background(job.background, jobs.now()),
+          `Wait for ${job.handle} to finish or steer it. Retry with "force":true only if you intend to kill these jobs.`,
+        ].join("\n")
+      );
+    }
   }
   const result = await jobs.stop(
     parentSessionId,

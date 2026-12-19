@@ -15,7 +15,11 @@ Bash and subagents use the same `Jobs` registry. Handles tell the model what it 
 
 ## Jobs in subagents
 
-A hosted parent's subagent gets the same bash, detaching into the same registry under the child's own session id (its handles count from `B1`). Its results reach the child the way a parent's reach the parent: an idle child gets a turn, a busy one takes them at its next boundary. So a child waits like a parent on its model (see Waiting), and the subagent's run is over only when the child is idle with no job running, no result held, and no turn in flight; its answer is the last turn's. A backup still takes over a turn that errors, a wake turn included. A steer while the child waits starts a turn; otherwise it joins the turn in flight. Stopping the subagent stops its jobs and drops their results. The web can't open a child's bash job from the subagent modal: one watch per client, and the modal is it.
+A hosted parent's subagent gets the same bash, detaching into the same registry under the child's own session id (its handles count from `B1`). Its results reach the child the way a parent's reach the parent: an idle child gets a turn, a busy one takes them at its next boundary. So a child waits like a parent on its model (see Waiting), and the subagent's run is over only when the child is idle with no job running, no result held, and no turn in flight; its answer is the last turn's. A backup still takes over a turn that errors, a wake turn included. A steer while the child waits starts a turn; otherwise it joins the turn in flight.
+
+The jobs dock and `subagent({action: "status"})` show the child's current activity separately from its total runtime, for example `waiting on B3 for 5s`. For the child's running background commands, expand the list in the web subagent modal or ask for `subagent({action: "status", id: "S1"})`. Both show each handle, runtime and a short command preview. The modal watches the child, not its bash logs (one watch per client).
+
+Stopping a child kills its jobs and discards their results. If it owns running background bash jobs, the parent's `stop` call is refused and lists those jobs. Wait for the child or steer it instead. To deliberately cancel the work, retry with `subagent({action: "stop", id: "S1", reason: "build superseded", force: true})`. This guard applies to the parent tool, not a user stop.
 
 ### Messages to the parent
 
@@ -34,7 +38,7 @@ Only background subagents have `notify`. `notify({message})` wakes the parent wi
 
 A job's spawn reply (bash detach, subagent spawn) tells the model to end its turn: the result wakes it. GPT-6.3 Astra is the exception. Like Codex, which gives it `clock.sleep`, it waits inside its turn; with nothing to call it emits empty reasoning until the provider drops the connection, 15 to 45 minutes later. Replaying real stalled contexts: 14 of 24 stalled with the end-turn hint, 0 of 48 with a `sleep` tool and a hint naming it.
 
-So `sleep(duration_ms)` (1 ms to 12 h) is active only for a run on a model `Sleep.suits` (GPT-6.3 Astra, any provider; re-checked at each run start, so a model switch or a subagent's own model counts), and only that model's spawn replies say "call sleep". It returns early, "Sleep interrupted by new input", when a job's result or notice is held for the turn boundary, which then delivers it; or on a steer from the user (a follow-up waits for the run's end, so it doesn't wake). A parent's steer to a sleeping subagent waits for the sleep to end. Other models never see the tool: they end the turn reliably, and a sleep tool invites polling.
+So `sleep(duration_ms)` (1 ms to 12 h) is active only for a run on a model `Sleep.suits` (GPT-6.3 Astra, any provider; re-checked at each run start, so a model switch or a subagent's own model counts), and only that model's spawn replies say "call sleep". It returns early, "Sleep interrupted by new input", when a job's result or notice is held for the turn boundary, which then delivers it; or on a steer from the user (a follow-up waits for the run's end, so it doesn't wake). A parent's steer also wakes the sleeping child it targets, not its siblings. Other models never see the tool: they end the turn reliably, and a sleep tool invites polling.
 
 ## Results and surfaces
 

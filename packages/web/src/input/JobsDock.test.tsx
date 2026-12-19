@@ -149,19 +149,29 @@ test("a job's context turns amber past 40% and red from 70%", () => {
   expect(host.textContent).not.toContain("⚠");
 });
 
-test("the elapsed time follows the clock, not the next list", () => {
+test("job and activity times follow the clock, not the next list", () => {
   jest.useFakeTimers();
   setSystemTime(new Date(10_000));
   const { store } = connected();
-  feed(store, jobs(job("a", { startedAt: 1_000 })));
+  feed(
+    store,
+    jobs(
+      job("a", {
+        startedAt: 1_000,
+        activity: { label: "running bash", since: 8_000 },
+      })
+    )
+  );
   const host = paint(store);
   const elapsed = (): string | null =>
     rows(host)[0]!.querySelector(".tabular-nums")!.textContent;
   expect(elapsed()).toBe("9s");
+  expect(rows(host)[0]!.textContent).toContain("running bash for 2s");
 
   jest.advanceTimersByTime(61_000);
   flush();
   expect(elapsed()).toBe("1m 10s");
+  expect(rows(host)[0]!.textContent).toContain("running bash for 1m 3s");
 });
 
 test("a server clock ahead of this one reads zero, not a negative time", () => {

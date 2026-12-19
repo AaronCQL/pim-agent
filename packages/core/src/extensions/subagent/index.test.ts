@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type {
+  AgentSession,
   AgentToolResult,
   BoundaryResult,
   ExtensionAPI,
@@ -16,6 +17,9 @@ import { Jobs } from "../../jobs/Jobs";
 import { usePimHome } from "../../shared/fixtures/home";
 import { until } from "../../shared/fixtures/wait";
 import { SubagentLogs } from "../../shared/SubagentLogs";
+import { BashJob } from "../bash/BashJob";
+import { startBashCommand } from "../bash/run";
+import { ChildJobs } from "./ChildJobs";
 import { assistant, HeldSession } from "./fixtures/session";
 import subagent, { type SubagentOptions } from "./index";
 import { SubagentReconcile } from "./SubagentReconcile";
@@ -245,9 +249,8 @@ describe("subagent tool, in the background", () => {
     const list = await call("call-2", { action: "status" });
 
     expect(jobs.list(PARENT).map((job) => job.id)).toEqual(["call-1"]);
-    expect(textOf(list)).toBe(
-      "1 subagent job running:\n- S1 · 0s · 0 turns · $0.00 · task call-1"
-    );
+    expect(textOf(list)).toStartWith("1 subagent job running:\n- S1 · 0s · ");
+    expect(textOf(list)).toEndWith("0 turns · $0.00 · task call-1");
     session.finish("found it");
     await until(() => delivered.length === 1, "the result");
     expect(delivered[0]?.wake).toBe(true);
@@ -296,22 +299,31 @@ describe("subagent tool, in the background", () => {
     expect(textOf(await call("s0", { action: "status" }))).toBe(
       "No subagent jobs are running."
     );
-    await spawn("a");
-    await spawn("b");
+    for (const id of ["a", "b"]) {
+      const session = await spawn(id);
+      session.emit({
+        type: "tool_execution_start",
+        toolCallId: `read-${id}`,
+        toolName: "read",
+        args: { path: id },
+      });
+    }
 
     const listed = await call("s1", { action: "status" });
     expect(textOf(listed)).toBe(
       [
         "2 subagent jobs running:",
-        "- S1 · 0s · 0 turns · $0.00 · task a",
-        "- S2 · 0s · 0 turns · $0.00 · task b",
+        "- S1 · 0s · running read for 0s · 0 turns · $0.00 · task a",
+        "- S2 · 0s · running read for 0s · 0 turns · $0.00 · task b",
       ].join("\n")
     );
     expect(listed.details).toMatchObject({ action: "status" });
     expect(listed.details).not.toHaveProperty("id");
     const listedJobs = (listed.details as { jobs: readonly object[] }).jobs;
-    expect(listedJobs.map((job) => Object.keys(job).sort())).toEqual([
-      [
+    expect(listedJobs).toHaveLength(2);
+    for (const job of listedJobs) {
+      expect(Object.keys(job).sort()).toEqual([
+        "activity",
         "contextTokens",
         "contextWindow",
         "cost",
@@ -321,19 +333,8 @@ describe("subagent tool, in the background", () => {
         "title",
         "turns",
         "waitingForReply",
-      ],
-      [
-        "contextTokens",
-        "contextWindow",
-        "cost",
-        "handle",
-        "id",
-        "startedAt",
-        "title",
-        "turns",
-        "waitingForReply",
-      ],
-    ]);
+      ]);
+    }
 
     const extendedView = {
       ...jobs.resolve(PARENT, "S2"),
@@ -344,7 +345,7 @@ describe("subagent tool, in the background", () => {
     using _resolve = spyOn(jobs, "resolve").mockReturnValueOnce(extendedView);
     const detailed = await call("s2", { action: "status", id: "S2" });
     expect(textOf(detailed)).toStartWith(
-      "Job S2: running for 0s, 0 turns, $0.00\nPrompt: task b"
+      "Job S2: running for 0s, 0 turns, $0.00\nActivity: running read for 0s\nPrompt: task b"
     );
     expect(JSON.parse(JSON.stringify(detailed.details))).toEqual({
       action: "status",
@@ -354,6 +355,7 @@ describe("subagent tool, in the background", () => {
           id: "b",
           handle: "S2",
           title: "task b",
+          activity: { label: "running read", since: 1_000 },
           startedAt: 1_000,
           turns: 0,
           cost: 0,
@@ -396,6 +398,59 @@ describe("subagent tool, in the background", () => {
     });
     expect(jobs.hasPending(PARENT)).toBe(false);
     expect(delivered).toEqual([]);
+  });
+
+  test("stop protects only the target child's live bash jobs unless explicitly forced", async () => {
+    const jobs = new Jobs({ now: () => 43_000 });
+    const { call } = load({
+      jobs,
+      createSession: async (_parent, spec) => {
+        const session = Object.assign(new HeldSession(), {
+          sessionId: `child-${spec.callId}`,
+        });
+        return Object.assign(session, {
+          jobs: new ChildJobs(jobs, session as unknown as AgentSession),
+        });
+      },
+    });
+    await call("a", { action: "spawn", prompt: "build" });
+    await call("b", { action: "spawn", prompt: "review" });
+    const command = `exec sleep 60\n# ${"x".repeat(1_000)}`;
+    const run = await startBashCommand(command, 60_000, process.cwd());
+    try {
+      const bash = await run.foreground(undefined, {
+        waitMs: 0,
+        accept: (live) =>
+          jobs.spawn("child-a", {
+            callId: "build",
+            lastHandle: 0,
+            start: () =>
+              BashJob.of(command, { ...live, startedAt: 1_000 }, 60_000),
+          }),
+      });
+      expect(bash.kind).toBe("detached");
+      const status = await call("status", { action: "status", id: "S1" });
+      expect(status.details).toMatchObject({
+        jobs: [{ background: [{ handle: "B1", startedAt: 1_000 }] }],
+      });
+
+      const stop = { action: "stop", id: "S1", reason: "done" };
+      await expect(call("stop", stop)).rejects.toThrow(
+        /S1.*kill.*background bash.*\n[^\n]*B1.*42s.*exec sleep 60.{0,256}\nWait.*steer.*"force":true/u
+      );
+      await expect(call("no", { ...stop, force: false })).rejects.toThrow("B1");
+      await expect(call("quoted", { ...stop, force: "true" })).rejects.toThrow(
+        "force"
+      );
+      await call("sibling", { ...stop, id: "S2" });
+      expect(jobs.hasRunning("child-a")).toBe(true);
+
+      const result = await call("force", { ...stop, force: true });
+      expect(result.details).toMatchObject({ result: { state: "stopped" } });
+      expect(jobs.hasRunning("child-a")).toBe(false);
+    } finally {
+      await jobs.stopAll(PARENT, { by: "user" });
+    }
   });
 
   test("a call with a prompt and no action is a spawn, as older sessions taught", async () => {

@@ -525,6 +525,46 @@ describe("SubagentEventCapture tools", () => {
     } as never;
   }
 
+  test("parallel tools retain their own clocks past the trace limit without token updates", () => {
+    let now = 0;
+    const onChange = jest.fn();
+    const capture = new SubagentEventCapture(undefined, {
+      jobs: new Jobs({ now: () => now }),
+      onChange,
+    });
+    now = 1;
+    capture.handle(toolStart("a", "bash", { command: "make" }));
+    now = 2;
+    capture.handle(toolStart("b", "sleep", {}));
+    for (let i = 0; i < 10; i++) {
+      capture.handle(toolStart(String(i), "read", {}));
+      capture.handle(toolEnd(String(i), "read"));
+    }
+    expect(capture.execution().activity).toEqual({
+      label: "running bash",
+      since: 1,
+    });
+    now = 3;
+    capture.handle(toolEnd("a", "bash", true));
+    expect(capture.execution().activity).toEqual({
+      label: "sleeping",
+      since: 2,
+    });
+    now = 4;
+    capture.handle(toolEnd("b", "sleep"));
+    onChange.mockClear();
+    now = 5;
+    capture.handle({
+      type: "message_update",
+      message: assistant(["token"]),
+    } as never);
+    expect(capture.execution().activity).toEqual({
+      label: "thinking",
+      since: 4,
+    });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   test("names each tool by its row title, or the generic one without a view", () => {
     const capture = new SubagentEventCapture(undefined, { cwd: "/work" });
 

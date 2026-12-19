@@ -39,6 +39,12 @@ export const subagentSchema = Type.Object({
       description: "stop: why, in a few words.",
     })
   ),
+  force: Type.Optional(
+    Type.Boolean({
+      description:
+        "stop: set true only to also kill the child's running background bash jobs. Otherwise stop refuses while they run.",
+    })
+  ),
 });
 
 export type SubagentInput = Static<typeof subagentSchema>;
@@ -77,6 +83,8 @@ export type StatusDetails = {
     | "contextTokens"
     | "contextWindow"
     | "waitingForReply"
+    | "activity"
+    | "background"
   >[];
   readonly id?: string;
 };

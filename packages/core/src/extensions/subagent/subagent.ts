@@ -22,6 +22,9 @@ import { SubagentLogs } from "../../shared/SubagentLogs";
 import { Tools } from "../../shared/Tools";
 import { MessageText } from "../../session/MessageText";
 import { PlainPainter } from "../../view/PlainPainter";
+import { OutputBudget } from "../../shared/OutputBudget";
+import { JobLine } from "../../jobs/JobLine";
+import type { JobUsage } from "../../jobs/JobWorker";
 import type { Jobs } from "../../jobs/Jobs";
 import { Sleep } from "../../jobs/Sleep";
 import { CoreExtensions } from "../CoreExtensions";
@@ -288,6 +291,7 @@ export function startSubagent(
   run: SubagentRun = {}
 ): SubagentChild {
   const capture = new SubagentEventCapture(run.onUpdate, {
+    ...(run.jobs === undefined ? {} : { jobs: run.jobs }),
     ...(run.onChange === undefined ? {} : { onChange: run.onChange }),
     contextWindow: parent.model?.contextWindow,
     model: parent.model?.id,
@@ -339,6 +343,8 @@ async function drive(
   const { capture, signal, started } = live;
   const createSession = run.createSession ?? createSdkSubagentSession;
   let session: SubagentSession | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let unsubscribeJobs: (() => void) | undefined;
   let thrown: unknown;
   let backupRefused: string | undefined;
   let abortRequested = false;
@@ -354,6 +360,8 @@ async function drive(
 
   const onAbort = () => {
     abortRequested = true;
+    unsubscribeJobs?.();
+    unsubscribeJobs = undefined;
     run.notify?.cancel();
     void ensureAbort();
   };
@@ -368,7 +376,10 @@ async function drive(
     });
     started.resolve(session);
     capture.noteSessionId(session.sessionId);
-    session.subscribe((event) => capture.handle(event));
+    unsubscribe = session.subscribe((event) => capture.handle(event));
+    if (session.sessionId !== undefined && run.onChange) {
+      unsubscribeJobs = run.jobs?.subscribe(session.sessionId, run.onChange);
+    }
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) {
       abortRequested = true;
@@ -391,7 +402,9 @@ async function drive(
   } finally {
     started.resolve(undefined);
     signal.removeEventListener("abort", onAbort);
+    unsubscribeJobs?.();
     await ensureAbort();
+    unsubscribe?.();
     await session?.jobs?.close();
     session?.dispose();
     capture.dispose();
@@ -467,7 +480,16 @@ function failoverNote(snapshot: SubagentSnapshot): string | undefined {
     : `[subagent: ${failover.from} failed (${failover.reason}); backup ${snapshot.model ?? "model"} continued the run.]`;
 }
 
+function preview(text: string, bytes: number): string {
+  const { body, truncated } = OutputBudget.truncateUtf8(
+    JobLine.oneLine(text),
+    bytes
+  );
+  return truncated ? `${body}…` : body;
+}
+
 export class SubagentEventCapture {
+  public readonly now: () => number;
   private readonly entries: string[] = [];
   private readonly replies: string[] = [];
   private pendingText = "";
@@ -479,6 +501,12 @@ export class SubagentEventCapture {
   private contextWindow: number | undefined;
   private failover: SubagentFailover | undefined;
   private sessionId: string | undefined;
+  private phaseSince: number;
+  private idle = false;
+  private readonly active = new Map<
+    string,
+    NonNullable<JobUsage["activity"]>
+  >();
   private readonly traces: {
     readonly id: string;
     readonly title: string;
@@ -488,17 +516,33 @@ export class SubagentEventCapture {
   public constructor(
     private readonly onUpdate?: AgentToolUpdateCallback<SubagentDetails>,
     private readonly options: {
+      readonly jobs?: Jobs;
       readonly onChange?: () => void;
       readonly contextWindow?: number;
       readonly model?: string;
       readonly cwd?: string;
     } = {}
   ) {
+    this.now = options.jobs?.now ?? Date.now;
+    this.phaseSince = this.now();
     this.model = options.model;
     this.contextWindow = options.contextWindow;
   }
 
   public handle(event: AgentSessionEvent): void {
+    if (event.type === "agent_end" && !event.willRetry) {
+      this.idle = true;
+      this.phaseSince = this.now();
+      this.options.onChange?.();
+      return;
+    }
+    if (event.type === "agent_start" && this.idle) {
+      this.idle = false;
+      this.phaseSince = this.now();
+      this.options.onChange?.();
+      return;
+    }
+
     if (event.type === "message_update" && event.message.role === "assistant") {
       this.pendingText = MessageText.textOf(event.message.content);
       this.scheduleUpdate();
@@ -523,6 +567,14 @@ export class SubagentEventCapture {
     }
 
     if (event.type === "tool_execution_start") {
+      this.idle = false;
+      this.active.set(event.toolCallId, {
+        label:
+          event.toolName === Sleep.TOOL
+            ? "sleeping"
+            : `running ${preview(event.toolName.toLowerCase(), 48)}`,
+        since: this.now(),
+      });
       const title = toolTitle(event.toolName, event.args, this.options.cwd);
       this.traces.push({ id: event.toolCallId, title, state: "running" });
       this.traces.splice(0, Math.max(0, this.traces.length - RECENT_TOOLS));
@@ -531,12 +583,40 @@ export class SubagentEventCapture {
     }
 
     if (event.type === "tool_execution_end") {
+      if (this.active.delete(event.toolCallId) && this.active.size === 0) {
+        this.phaseSince = this.now();
+      }
       const trace = this.traces.find((t) => t.id === event.toolCallId);
       if (trace !== undefined) {
         trace.state = event.isError ? "error" : "done";
       }
       this.changed();
     }
+  }
+
+  /** Read ownership live even when no one is subscribed to the parent's job list. */
+  public execution(): Pick<JobUsage, "activity" | "background"> {
+    const jobs =
+      this.sessionId === undefined
+        ? []
+        : (this.options.jobs?.list(this.sessionId, "bash") ?? []);
+    const tool = this.active.values().next().value;
+    let label = "thinking";
+    if (this.idle && jobs.length > 0) {
+      const target =
+        jobs.length === 1 ? jobs[0]!.handle : `${jobs.length} jobs`;
+      label = `waiting on ${target}`;
+    }
+    const activity = tool ?? { label, since: this.phaseSince };
+    if (jobs.length === 0) {
+      return { activity };
+    }
+    const background = jobs.map(({ handle, title, startedAt }) => ({
+      handle,
+      title: preview(title, 120),
+      startedAt,
+    }));
+    return { activity, background };
   }
 
   public noteSessionId(sessionId: string | undefined): void {

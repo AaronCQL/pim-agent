@@ -1,7 +1,7 @@
 import type { JobMessage, Placement } from "../../jobs/JobMessage";
 import { Jobs, type JobView, type JobsOptions } from "../../jobs/Jobs";
 import { SubagentWorker } from "./SubagentWorker";
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 
 import { until } from "../../shared/fixtures/wait";
 import {
@@ -43,6 +43,7 @@ function setup(options: JobsOptions = { now: () => 1_000 }) {
         SubagentWorker.of(
           `task ${callId}\nwith details`,
           startSubagent(callId, spec.parent ?? parent, {
+            jobs,
             createSession: async () => session,
             onChange,
           })
@@ -90,6 +91,7 @@ describe("Jobs", () => {
         kind: "subagent",
         title: "task call-1",
         startedAt: 1_000,
+        activity: { label: "thinking", since: 1_000 },
         turns: 0,
         cost: 0,
       },
@@ -103,6 +105,130 @@ describe("Jobs", () => {
     expect(jobs.list(PARENT)).toEqual([]);
     expect(seen.at(-1)).toEqual([]);
     expect(seen.some((list) => list[0]?.cost === 0.25)).toBe(true);
+  });
+
+  test("stopping releases the child jobs subscription even if the prompt hangs", async () => {
+    const { jobs, spawn } = setup({ grace: async () => {} });
+    const release = Promise.withResolvers<void>();
+    const session = Object.assign(new FakeSession(() => release.promise), {
+      sessionId: "child-session",
+    });
+    const unsubscribe = jest.fn();
+    using subscribe = spyOn(jobs, "subscribe").mockReturnValue(unsubscribe);
+    spawn("call-1", { session });
+    await until(() => session.promptCalls === 1, "the child to be prompted");
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    await jobs.stop(PARENT, "S1", { by: "user" });
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    release.resolve();
+    await until(() => session.disposeCalls === 1, "the child to close");
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  test("publishes owned bash jobs during tools, thinking and the wait between turns", async () => {
+    let now = 1_000;
+    const { jobs, spawn } = setup({ now: () => now });
+    const waiting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const session = Object.assign(new HeldSession(), {
+      sessionId: "child-session",
+      jobs: {
+        settle: async () => {
+          waiting.resolve();
+          await resume.promise;
+          return false;
+        },
+        close: async () => {},
+      },
+    });
+    spawn("call-1", { session });
+    await until(() => session.promptCalls === 1, "the child to be prompted");
+    const seen: (readonly JobView[])[] = [];
+    jobs.subscribe(PARENT, (list) => seen.push(list));
+    const bash = (callId: string, title: string) => {
+      const done = Promise.withResolvers<void>();
+      jobs.spawn(session.sessionId, {
+        callId,
+        lastHandle: 0,
+        start: () => ({
+          kind: "bash",
+          title,
+          settled: done.promise,
+          stop: done.resolve,
+          detail: () => "",
+          result: (job) => ({
+            customType: "bash_result",
+            content: "done",
+            display: true,
+            details: { ...job, command: title, state: "done" },
+          }),
+        }),
+      });
+      return done.resolve;
+    };
+    now = 2_000;
+    const finish = bash("build", "make\n  test");
+    const build = { handle: "B1", title: "make test", startedAt: now };
+    expect(seen.at(-1)?.[0]).toMatchObject({
+      activity: { label: "thinking", since: 1_000 },
+      background: [build],
+    });
+    now = 3_000;
+    const sleep = { toolName: "sleep", toolCallId: "t", args: {} };
+    session.emit({ type: "tool_execution_start", ...sleep });
+    expect(jobs.resolve(PARENT, "S1")).toMatchObject({
+      activity: { label: "sleeping", since: now },
+      background: [build],
+    });
+    now = 6_000;
+    expect(jobs.peek(PARENT, "S1")).toContain(
+      "Activity: sleeping for 3s\nPrompt: task call-1\nBackground jobs:\nB1 · 4s · make test"
+    );
+    session.emit({ type: "tool_execution_end", ...sleep, isError: false });
+    expect(jobs.resolve(PARENT, "S1").activity).toEqual({
+      label: "thinking",
+      since: now,
+    });
+    now = 7_000;
+    session.finish("Waiting.");
+    session.emit({ type: "agent_end", willRetry: false });
+    await waiting.promise;
+    expect(seen.at(-1)?.[0]?.activity).toEqual({
+      label: "waiting on B1",
+      since: now,
+    });
+    const second = bash("other", "x".repeat(500));
+    expect(seen.at(-1)?.[0]?.activity?.label).toBe("waiting on 2 jobs");
+    expect(seen.at(-1)?.[0]?.background?.[1]?.title).toBe(
+      `${"x".repeat(120)}…`
+    );
+    second();
+    await until(
+      () => seen.at(-1)?.[0]?.background?.length === 1,
+      "the second job to finish"
+    );
+    now = 10_000;
+    session.emit({ type: "agent_start" });
+    expect(seen.at(-1)?.[0]).toMatchObject({
+      activity: { label: "thinking", since: now },
+      background: [build],
+    });
+    session.emit({
+      type: "message_end",
+      message: assistant([], { stopReason: "error" }),
+    });
+    session.emit({ type: "agent_end", willRetry: true });
+    expect(seen.at(-1)?.[0]?.activity?.label).toBe("thinking");
+    session.emit({ type: "agent_start" });
+    session.emit({ type: "agent_end", willRetry: false });
+    expect(seen.at(-1)?.[0]?.activity?.label).toBe("waiting on B1");
+    finish();
+    await until(() => !seen.at(-1)?.[0]?.background, "the last job to finish");
+    resume.resolve();
+    await until(() => !jobs.hasRunning(PARENT), "the child to finish");
+    const changes = seen.length;
+    bash("later", "make")();
+    expect(seen).toHaveLength(changes);
   });
 
   test("lists a job's context once the child reports its usage", async () => {
@@ -589,6 +715,7 @@ describe("Jobs", () => {
     expect(jobs.peek(PARENT, "S1")).toBe(
       [
         "Job S1: running for 2m 5s, 1 turn, $0.00",
+        "Activity: running mcp_lookup for 2m 5s",
         "Prompt: task call-1",
         "Recent tool calls:",
         "- mcp_lookup callers (running)",

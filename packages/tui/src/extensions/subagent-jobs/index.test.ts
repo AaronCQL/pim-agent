@@ -350,6 +350,7 @@ function createHarness() {
           return SubagentWorker.of(
             `task ${callId}\nwith details`,
             startSubagent(callId, withWindow(parent, options.contextWindow), {
+              jobs,
               createSession: async () => child,
               onChange,
               notify,
@@ -662,7 +663,7 @@ describe("widget", () => {
 
     expect(plain(harness.widget())).toEqual([
       " 1 job · escape to stop",
-      row("S1: 0 turns ⬝ $0.00", "0s"),
+      row("S1: thinking for 0s ⬝ 0 turns ⬝ $0.00", "0s"),
     ]);
     expect(harness.ticking()).toBe(1);
 
@@ -672,7 +673,7 @@ describe("widget", () => {
 
     expect(harness.renders()).toBe(before + 1);
     expect(plain(harness.widget())[1]).toBe(
-      row("S1: 0 turns ⬝ $0.00", "1m 1s")
+      row("S1: thinking for 1m 1s ⬝ 0 turns ⬝ $0.00", "1m 1s")
     );
 
     child.finish("all good");
@@ -695,7 +696,9 @@ describe("widget", () => {
     });
 
     expect(harness.renders()).toBeGreaterThan(before);
-    expect(plain(harness.widget())[1]).toBe(row("S1: 1 turn ⬝ $0.12", "0s"));
+    expect(plain(harness.widget())[1]).toBe(
+      row("S1: thinking for 0s ⬝ 1 turn ⬝ $0.12", "0s")
+    );
   });
 
   test("shows jobs that were already running when the session opens", async () => {

@@ -1,5 +1,6 @@
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 
+import { JobLine } from "../../jobs/JobLine";
 import type { JobUsage, JobWorker } from "../../jobs/JobWorker";
 import type { JobScope } from "../../jobs/Jobs";
 import { Format } from "../../shared/Format";
@@ -30,6 +31,7 @@ function of(
   const usage = (): JobUsage => {
     const { usage, contextWindow } = capture.snapshot();
     return {
+      ...capture.execution(),
       turns: usage.turns,
       ...(child.waitingForReply() ? { waitingForReply: true } : {}),
       cost: usage.cost,
@@ -47,12 +49,17 @@ function of(
     steer: child.steer,
     usage,
     detail: ({ handle, elapsedMs, stopping }) => {
-      const { turns, cost, waitingForReply } = usage();
+      const job = usage();
+      const now = capture.now();
+      const activity = stopping ? undefined : JobLine.activity(job, now);
       const state = stopping ? "stopping" : "running";
-      const waiting = waitingForReply && !stopping ? ", waiting for reply" : "";
       const lines = [
-        `Job ${handle}: ${state} for ${Format.formatElapsed(elapsedMs)}${waiting}, ${Format.count(turns, "turn")}, $${cost.toFixed(2)}`,
+        `Job ${handle}: ${state} for ${Format.formatElapsed(elapsedMs)}, ${Format.count(job.turns, "turn")}, $${job.cost.toFixed(2)}`,
+        ...(activity ? [`Activity: ${activity}`] : []),
         `Prompt: ${title}`,
+        ...(job.background
+          ? ["Background jobs:", JobLine.background(job.background, now)]
+          : []),
         ...SubagentResult.toolLines(capture.recentTools()),
       ];
       const newestFirst = capture.messages().slice(-PEEK_MESSAGES).reverse();

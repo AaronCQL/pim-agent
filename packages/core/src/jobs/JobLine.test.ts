@@ -21,8 +21,32 @@ test("parts are the handle, the usage stats and the elapsed time", () => {
   });
 });
 
-test("waiting for reply is visible alongside usage", () => {
-  const waiting = { ...job, waitingForReply: true };
+test("the activity clock is separate from the job runtime on every surface", () => {
+  const live = { ...job, activity: { label: "waiting on B3", since: 120_000 } };
+  expect(JobLine.parts(live, 125_000).stats[0]?.text).toBe(
+    "waiting on B3 for 5s"
+  );
+  expect(JobLine.text(live, 125_000)).toContain("2m 5s · waiting on B3 for 5s");
+});
+
+test("each background command has its own line and runtime", () => {
+  expect(
+    JobLine.background(
+      [
+        { handle: "B3", startedAt: 65_000, title: "bun run check" },
+        { handle: "B4", startedAt: 123_000, title: "make" },
+      ],
+      125_000
+    )
+  ).toBe("B3 · 1m 0s · bun run check\nB4 · 2s · make");
+});
+
+test("waiting for reply overrides the active tool alongside usage", () => {
+  const waiting = {
+    ...job,
+    activity: { label: "running notify", since: 0 },
+    waitingForReply: true,
+  };
   expect(JobLine.parts(waiting, 0).stats).toEqual([
     { text: "waiting for reply", tone: "warning" },
     { text: "4 turns" },
