@@ -1,4 +1,6 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import type {
   AgentSession,
   AgentToolResult,
@@ -22,6 +24,8 @@ import { startBashCommand } from "../bash/run";
 import { ChildJobs } from "./ChildJobs";
 import { assistant, HeldSession } from "./fixtures/session";
 import subagent, { type SubagentOptions } from "./index";
+import { Notify } from "./Notify";
+import { childSession } from "./subagent";
 import { SubagentReconcile } from "./SubagentReconcile";
 import type { SpawnDetails, SubagentToolDetails } from "./schema";
 import type { SubagentNoticeMessage } from "./SubagentNotice";
@@ -717,6 +721,70 @@ describe("subagent delivery at turn boundaries", () => {
 });
 
 describe("child notify", () => {
+  test("queued input skips a blocking question without consuming instructions or posting it", async () => {
+    const events = createEventBus();
+    const agent = new Agent({
+      streamFn: () => {
+        throw new Error("unexpected model call");
+      },
+    });
+    const session = childSession(
+      { sessionId: "child", agent } as never,
+      events
+    );
+    const notify = new Notify(
+      () => {
+        throw new Error("unexpected question");
+      },
+      () => {}
+    );
+    let tool: ToolDefinition;
+    notify.register({
+      events,
+      registerTool: (def: ToolDefinition) => {
+        tool = def;
+      },
+    } as unknown as ExtensionAPI);
+    const ask = (pending: boolean) =>
+      tool.execute(
+        "ask",
+        { message: "Proceed?", waitForReply: true } as never,
+        undefined,
+        undefined,
+        { hasPendingMessages: () => pending } as never
+      );
+    expect(textOf(await ask(true))).toContain("Question not sent");
+    await session.steer("Check staging first");
+    expect(textOf(await ask(false))).toContain("Question not sent");
+    expect(agent.peekQueuedMessages()).toMatchObject([
+      { content: [{ text: "Check staging first" }] },
+    ]);
+    expect(notify.waiting).toBe(false);
+    expect(notify.reply("late")).toBe(false);
+  });
+
+  test("five minutes unanswered retracts a held question and immediately releases later steers", async () => {
+    const { jobs, spawn, boundary } = withJobs({ busy: () => true });
+    const session = await spawn("call-1");
+    jest.useFakeTimers();
+    try {
+      const question = session.notify("Deploy?", true);
+      jest.advanceTimersByTime(299_999);
+      expect(jobs.list(PARENT)[0]?.waitingForReply).toBe(true);
+      jest.advanceTimersByTime(1);
+      expect(jobs.list(PARENT)[0]?.waitingForReply).toBeFalsy();
+      await jobs.steer(PARENT, "S1", "Wait for review");
+      expect(session.steered).toEqual(["Wait for review"]);
+      expect(await question).toMatch(
+        /Unanswered.*not approval.*independent work.*report the blocker.*not poll/
+      );
+      expect(await boundary("turn_end")).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+      await jobs.stopAll(PARENT, { by: "user" });
+    }
+  });
+
   test("only explicit messages wake an idle parent, never context or progress", async () => {
     const { jobs, noticed, spawn } = withJobs({
       contextWindow: 100_000,

@@ -38,11 +38,13 @@ export type JobView = {
 export type JobDelivery = {
   readonly message: JobMessage;
   readonly wake: boolean;
-  /** Still held, and `JobMessage.placement` says it is due on `session`. Check it right before appending, with no await between. */
+  /** Let a turn boundary take the message while waiting in a queue serialized with whole runs. */
+  readonly queued: () => void;
+  /** Reclaim from the queue and check it is still held and due on `session`. Call right before appending, with no await between. */
   readonly due: (session: SessionBranches) => boolean;
 };
 
-/** Appends only while the parent is idle, and only a message `JobDelivery.due` says is due right before it; a busy parent's turn boundary takes the message instead. Until it settles, it alone may append that message. Resolves to the message's placement afterwards: `due` means try again later. */
+/** Appends only while the parent is idle, and only a message `JobDelivery.due` says is due right before it. Owns the append until settled except while `queued`. Resolves to the placement afterwards: `due` means try again later. */
 export type JobDeliverer = (delivery: JobDelivery) => Promise<Placement>;
 
 export type SendJobUpdate = (
@@ -75,7 +77,7 @@ type Job = JobIdentity & {
 
 type Pending = JobDelivery & {
   wake: boolean;
-  delivering: boolean;
+  delivery: "idle" | "queued" | "delivering";
   /** A flush came while it was delivering. */
   again: boolean;
   /** Last seen with its spawn on another branch. */
@@ -404,7 +406,7 @@ export class Jobs {
     for (const item of parent?.pending ?? []) {
       const where = place(item.message);
       this.apply(parentSessionId, item, where);
-      if (where === "due" && !item.delivering) {
+      if (where === "due" && item.delivery !== "delivering") {
         due.push(item);
       }
     }
@@ -425,11 +427,11 @@ export class Jobs {
     if (deliverer === undefined || !this.holds(parentSessionId, item)) {
       return;
     }
-    if (item.delivering) {
+    if (item.delivery !== "idle") {
       item.again = true;
       return;
     }
-    item.delivering = true;
+    item.delivery = "delivering";
     item.again = false;
     void (async () => {
       let where: Placement = "due";
@@ -438,7 +440,7 @@ export class Jobs {
       } catch (err) {
         console.warn(`[jobs] delivering job ${jobId} failed:`, err);
       } finally {
-        item.delivering = false;
+        item.delivery = "idle";
       }
       this.apply(parentSessionId, item, where);
       if (where !== "landed" && item.again) {
@@ -527,10 +529,19 @@ export class Jobs {
     const item: Pending = {
       message,
       wake,
-      due: (session) =>
-        this.holds(parentSessionId, item) &&
-        JobMessage.placement(session, message) === "due",
-      delivering: false,
+      queued: () => {
+        item.delivery = "queued";
+      },
+      due: (session) => {
+        if (item.delivery === "queued") {
+          item.delivery = "delivering";
+        }
+        return (
+          this.holds(parentSessionId, item) &&
+          JobMessage.placement(session, message) === "due"
+        );
+      },
+      delivery: "idle",
       again: false,
       away: false,
     };

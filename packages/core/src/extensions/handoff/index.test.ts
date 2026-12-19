@@ -1,3 +1,4 @@
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Type } from "typebox";
@@ -142,6 +143,39 @@ test("automatic handoff waits for the next prompt and preserves it and idle deli
   }
 });
 
+test("prompt replay keeps a stop-marked tool call with its result", async () => {
+  const parent = await start([{ text: "done" }, handOff]);
+  const { session } = parent;
+  await session.prompt(large);
+  const answer = session.messages.at(-1);
+  if (answer?.role !== "assistant") {
+    throw new Error("missing answer");
+  }
+  session.sessionManager.appendMessage({
+    ...answer,
+    stopReason: "stop",
+    content: [
+      { type: "text", text: "checking" },
+      { type: "toolCall", id: "lookup", name: "read", arguments: {} },
+    ],
+  });
+  session.sessionManager.appendMessage({
+    role: "toolResult",
+    toolCallId: "lookup",
+    toolName: "read",
+    content: [{ type: "text", text: "lookup result" }],
+    isError: false,
+    timestamp: Date.now(),
+  });
+  await session.prompt("next task");
+  expect(sent(parent, 1)).toContain(INSTRUCTION);
+  expect(sent(parent, 1)).not.toContain("checking");
+  expect(sent(parent, 2)).toContain(NOTE);
+  expect(sent(parent, 2)).toContain("checking");
+  expect(sent(parent, 2)).toContain("lookup result");
+  expect(parent.errors).toEqual([]);
+});
+
 const fill: ExtensionFactory = (pi) => {
   pi.registerTool({
     name: "fill",
@@ -243,6 +277,55 @@ test("automatic handoff does not commit a preview on a failed request", async ()
   expect(messages).not.toContain(NOTE);
   expect(parent.errors).toEqual([]);
 });
+
+for (const trigger of ["deadline", "session abort"]) {
+  test(`automatic handoff releases a hung summary on ${trigger}`, async () => {
+    const deadline = new AbortController();
+    const started = Promise.withResolvers<AbortSignal | undefined>();
+    const parent = await start(
+      [spawn],
+      [
+        (pi) => {
+          pi.on("turn_end", (event, ctx) => {
+            if (event.toolResults.length) {
+              timer.mockClear().mockReturnValueOnce(deadline.signal);
+              spyOn(ctx.modelRegistry, "streamSimple").mockImplementationOnce(
+                (_model, _context, options) => {
+                  started.resolve(options?.signal);
+                  return createAssistantMessageEventStream();
+                }
+              );
+            }
+          });
+        },
+      ]
+    );
+    const timer = spyOn(AbortSignal, "timeout");
+    try {
+      const run = parent.session.prompt(large);
+      const signal = await started.promise;
+      expect(signal?.aborted).toBe(false);
+      expect(timer).toHaveBeenCalledWith(300_000);
+      if (trigger === "deadline") {
+        deadline.abort();
+      } else {
+        await parent.session.abort();
+      }
+      await run;
+      expect(signal?.aborted).toBe(true);
+      if (trigger === "deadline") {
+        expect(sent(parent, 1)).toContain("old context");
+        expect(sent(parent, 1)).toContain("worker");
+        expect(sent(parent, 1)).not.toContain(INSTRUCTION);
+      } else {
+        expect(parent.requests).toHaveLength(1);
+      }
+      expect(parent.errors).toEqual([]);
+    } finally {
+      timer.mockRestore();
+    }
+  });
+}
 
 test("automatic handoff falls back to native compaction on a thrown stream error", async () => {
   let failed = false;

@@ -76,18 +76,37 @@ function view({
   };
 }
 
-function notifySteer(events: EventBus): void {
-  events.emit(STEER, undefined);
+function notifySteer(events: EventBus, hasSteer: () => boolean): void {
+  events.emit(STEER, hasSteer);
+}
+
+/** Direct child steers bypass Pi's session queue. Check the agent's live queue, not a latched wake. */
+function watchSteers(pi: ExtensionAPI): () => boolean {
+  let queued = () => false;
+  pi.events?.on(STEER, (check) => {
+    if (typeof check === "function") {
+      queued = check as () => boolean;
+    }
+  });
+  return () => queued();
 }
 
 /** Registers `sleep`, active only while the session's model `suits` it. It wakes early on a job's result or message, or a steer. */
 function register(pi: ExtensionAPI, jobs: Jobs): void {
+  const hasDirectSteer = watchSteers(pi);
+  // Pi's hasPendingMessages counts follow-ups too. Only steers join this run.
+  let steers = 0;
   const nap = (
-    sessionId: string,
+    ctx: ExtensionContext,
     durationMs: number,
     signal: AbortSignal | undefined
   ): Promise<boolean> => {
-    if (jobs.hasDue(sessionId)) {
+    const sessionId = ctx.sessionManager.getSessionId();
+    if (
+      hasDirectSteer() ||
+      (steers > 0 && ctx.hasPendingMessages()) ||
+      jobs.hasDue(sessionId)
+    ) {
       return Promise.resolve(true);
     }
     return new Promise((resolve, reject) => {
@@ -134,11 +153,7 @@ function register(pi: ExtensionAPI, jobs: Jobs): void {
         throw new Error("Sleep aborted.");
       }
       const started = performance.now();
-      const woken = await nap(
-        ctx.sessionManager.getSessionId(),
-        duration_ms,
-        signal
-      );
+      const woken = await nap(ctx, duration_ms, signal);
       const elapsedMs = performance.now() - started;
       const details: SleepDetails = {
         durationMs: duration_ms,
@@ -169,13 +184,30 @@ function register(pi: ExtensionAPI, jobs: Jobs): void {
     }
   });
 
-  pi.on("input", (event) => {
+  pi.on("input", (event, ctx) => {
+    // A client can take back or replace the queue without delivering its messages.
+    if (steers > 0 && !ctx.hasPendingMessages()) {
+      steers = 0;
+    }
     if (event.streamingBehavior === "steer") {
+      steers++;
       // The steer reaches pi's queue only after every input handler returns.
-      setTimeout(() => notifySteer(pi.events), 0);
+      setTimeout(() => {
+        if (steers > 0) {
+          pi.events.emit(STEER, undefined);
+        }
+      }, 0);
     }
     return { action: "continue" };
   });
+  pi.on("message_start", ({ message }) => {
+    if (message.role === "user" && steers > 0) {
+      steers--;
+    }
+  });
+  pi.on("agent_end", () => {
+    steers = 0;
+  });
 }
 
-export const Sleep = { TOOL, suits, hint, notifySteer, register };
+export const Sleep = { TOOL, suits, hint, notifySteer, watchSteers, register };

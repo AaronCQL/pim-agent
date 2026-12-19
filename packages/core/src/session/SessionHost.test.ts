@@ -866,6 +866,32 @@ describe("background subagent jobs", () => {
     expect(host.isStreaming).toBe(false);
   });
 
+  test("the first wake takes a second idle result queued behind its run", async () => {
+    const requestsPerWake: number[] = [];
+    const { host, jobs, id, spawn } = await jobHost({
+      runWake: (work) =>
+        host.run(async (agent) => {
+          const before = requests.length;
+          await work(agent);
+          requestsPerWake.push(requests.length - before);
+        }),
+    });
+    const first = await spawn("call-1");
+    const second = await spawn("call-2");
+
+    first.finish("first answer");
+    second.finish("second answer");
+    await until(() => requestsPerWake.length === 2, "both queued wakes");
+
+    expect(requestsPerWake).toEqual([2, 0]);
+    expect(JSON.stringify(requests[2]?.messages)).toContain("second answer");
+    expect((await results()).map((result) => result.jobId)).toEqual([
+      "call-1",
+      "call-2",
+    ]);
+    expect(jobs.hasDue(id)).toBe(false);
+  });
+
   test("a surface can own the turn a job wakes", async () => {
     const woken: string[] = [];
     let host: SessionHost | undefined;

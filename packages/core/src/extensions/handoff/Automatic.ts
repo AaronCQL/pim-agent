@@ -41,6 +41,14 @@ async function due(
   return tokens >= (usage.contextWindow * threshold) / 100;
 }
 
+function answeredPrompt(message: Messages[number]): boolean {
+  return (
+    message.role === "assistant" &&
+    message.stopReason === "stop" &&
+    !message.content.some((part) => part.type === "toolCall")
+  );
+}
+
 async function summarize(
   ctx: ExtensionContext,
   history: Messages,
@@ -71,7 +79,9 @@ async function summarize(
     content: Handoff.request("").content,
     timestamp: Date.now(),
   });
-  const response = await ctx.modelRegistry
+  const deadline = AbortSignal.timeout(5 * 60_000);
+  const request = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const result = ctx.modelRegistry
     .streamSimple(
       model,
       {
@@ -85,14 +95,26 @@ async function summarize(
           },
         ],
       },
-      { signal }
+      { signal: request }
     )
     .result();
+  // A provider may ignore cancellation and never settle its result.
+  const cancelled = Promise.withResolvers<void>();
+  const cancel = () => cancelled.resolve();
+  request.addEventListener("abort", cancel);
+  if (request.aborted) {
+    cancel();
+  }
+  const response = await Promise.race([result, cancelled.promise]).finally(() =>
+    request.removeEventListener("abort", cancel)
+  );
+  if (!response || request.aborted) {
+    return undefined;
+  }
   const calls = response.content.filter((part) => part.type === "toolCall");
   const call = calls[0];
   const note = call?.arguments["note"];
   if (
-    signal?.aborted ||
     (response.stopReason !== "toolUse" && response.stopReason !== "stop") ||
     calls.length !== 1 ||
     call?.name !== Handoff.TOOL ||
@@ -111,7 +133,7 @@ async function beforePrompt(
 ): Promise<Preview | undefined> {
   const { entries } = ctx.sessionManager.buildSessionProjection();
   const last = entries.findLastIndex(({ messages }) =>
-    messages.some((m) => m.role === "assistant" && m.stopReason === "stop")
+    messages.some(answeredPrompt)
   );
   const answered = entries[last];
   if (!answered) {
@@ -172,12 +194,7 @@ function register(pi: ExtensionAPI, manual: () => boolean): void {
       return undefined;
     }
     checkPrompt = false;
-    if (
-      !event.messages.some(
-        (m) => m.role === "assistant" && m.stopReason === "stop"
-      ) ||
-      !(await due(ctx))
-    ) {
+    if (!event.messages.some(answeredPrompt) || !(await due(ctx))) {
       return undefined;
     }
     pending = await beforePrompt(ctx, event.messages).catch(() => undefined);

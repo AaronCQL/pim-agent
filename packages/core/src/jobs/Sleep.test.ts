@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
+import { Agent } from "@earendil-works/pi-agent-core";
 import type {
   AgentToolResult,
   ExtensionAPI,
@@ -40,6 +41,7 @@ function load(model: unknown = ASTRA) {
   Sleep.register(pi, jobs);
   const ctx = {
     model,
+    hasPendingMessages: () => false,
     sessionManager: { getSessionId: () => PARENT },
   } as unknown as ExtensionContext;
 
@@ -75,6 +77,7 @@ function load(model: unknown = ASTRA) {
     return () => done.resolve("done");
   };
   return {
+    ctx,
     events,
     tool: () => tool!,
     active: () => active,
@@ -150,6 +153,56 @@ describe("sleep tool", () => {
     abort.abort();
     await expect(other).rejects.toThrow("Sleep aborted");
     expect((await sleeping).details.woken).toBe(true);
+  });
+
+  test("a direct steer queued before sleep interrupts it until delivered, not for a follow-up", async () => {
+    const { events, sleep } = load();
+    const agent = new Agent({
+      streamFn: () => {
+        throw new Error("unexpected model call");
+      },
+    });
+    const session = childSession(
+      { sessionId: "child", agent } as never,
+      events
+    );
+    await session.steer("change target");
+    expect((await sleep(60_000)).details.woken).toBe(true);
+    expect(agent.peekQueuedMessages()).toMatchObject([
+      { content: [{ text: "change target" }] },
+    ]);
+    agent.clearSteeringQueue();
+    agent.followUp({ role: "user", content: "later", timestamp: Date.now() });
+    expect((await sleep(1)).details.woken).toBe(false);
+  });
+
+  test("a queued user steer interrupts sleep, but a pending follow-up and a delivered steer do not", async () => {
+    const { ctx, sleep, emit } = load();
+    ctx.hasPendingMessages = () => true;
+    jest.useFakeTimers();
+    try {
+      await emit("input", { streamingBehavior: "followUp" });
+      const first = sleep(100);
+      jest.advanceTimersByTime(100);
+      expect((await first).details.woken).toBe(false);
+      await emit("input", { streamingBehavior: "steer" });
+      jest.advanceTimersByTime(1);
+      expect((await sleep(60_000)).details.woken).toBe(true);
+      await emit("message_start", { message: { role: "user" } });
+      const next = sleep(100);
+      jest.advanceTimersByTime(100);
+      expect((await next).details.woken).toBe(false);
+
+      await emit("input", { streamingBehavior: "steer" });
+      ctx.hasPendingMessages = () => false; // queue taken back
+      await emit("input", { streamingBehavior: "followUp" });
+      ctx.hasPendingMessages = () => true;
+      const replaced = sleep(100);
+      jest.advanceTimersByTime(100);
+      expect((await replaced).details.woken).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("a steer wakes it; a follow-up does not", async () => {

@@ -1019,6 +1019,7 @@ export class SessionHost {
       }
     };
     const run = delivery.wake ? this.deps.runWake : undefined;
+    delivery.queued();
     await (run ?? ((work) => this.run(work)))(append);
     return where;
   }

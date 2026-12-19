@@ -25,7 +25,9 @@ Stopping a child kills its jobs and discards their results. If it owns running b
 
 Only background subagents have `notify`. `notify({message})` wakes the parent without ending the job. Use it when the parent can act now, for example to review a commit while tests run. Ordinary assistant text stays in the child log; neither a waiting turn nor a context percentage sends a progress report.
 
-`notify({message, waitForReply: true})` asks a question and pauses the child. Reply with `subagent({action: "steer", id: "S1", message: "…"})`. The next steer answers the waiting call; the child doesn't poll or need another model turn to receive it. Stopping the child cancels the wait. Messages are distinct from the final job result.
+`notify({message, waitForReply: true})` asks a blocking question and pauses the child for up to five minutes. If input is already queued, the question isn't sent and the child receives that input normally. Otherwise, reply with `subagent({action: "steer", id: "S1", message: "…"})`. The next steer answers the waiting call directly. Stopping the child cancels the wait.
+
+After five minutes the call returns unanswered. Silence isn't approval: continue only independent work or report the blocker. Don't poll. Ending the wait withdraws any undelivered question; a later steer reaches the child as ordinary input. Messages are distinct from the final job result.
 
 ## Ownership and logs
 
@@ -38,7 +40,7 @@ Only background subagents have `notify`. `notify({message})` wakes the parent wi
 
 A job's spawn reply (bash detach, subagent spawn) tells the model to end its turn: the result wakes it. GPT-6.3 Astra is the exception. Like Codex, which gives it `clock.sleep`, it waits inside its turn; with nothing to call it emits empty reasoning until the provider drops the connection, 15 to 45 minutes later. Replaying real stalled contexts: 14 of 24 stalled with the end-turn hint, 0 of 48 with a `sleep` tool and a hint naming it.
 
-So `sleep(duration_ms)` (1 ms to 12 h) is active only for a run on a model `Sleep.suits` (GPT-6.3 Astra, any provider; re-checked at each run start, so a model switch or a subagent's own model counts), and only that model's spawn replies say "call sleep". It returns early, "Sleep interrupted by new input", when a job's result or notice is held for the turn boundary, which then delivers it; or on a steer from the user (a follow-up waits for the run's end, so it doesn't wake). A parent's steer also wakes the sleeping child it targets, not its siblings. Other models never see the tool: they end the turn reliably, and a sleep tool invites polling.
+So `sleep(duration_ms)` (1 ms to 12 h) is active only for a run on a model `Sleep.suits` (GPT-6.3 Astra, any provider; re-checked at each run start, so a model switch or a subagent's own model counts), and only that model's spawn replies say "call sleep". It returns early, "Sleep interrupted by new input", when a job's result or notice is held for the turn boundary, which then delivers it; or when a steer is already queued or arrives during sleep. A follow-up waits for the run's end, so it doesn't interrupt sleep. A parent's steer wakes only the child it targets, not its siblings. Other models never see the tool: they end the turn reliably, and a sleep tool invites polling.
 
 ## Results and surfaces
 

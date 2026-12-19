@@ -11,7 +11,7 @@ import { JobMessage } from "./JobMessage";
 import type { JobKind, JobResultType } from "./JobMessageKinds";
 import { JobSession } from "./JobSession";
 import type { JobWorker } from "./JobWorker";
-import { Jobs } from "./Jobs";
+import { type JobDelivery, Jobs } from "./Jobs";
 
 const PARENT = "parent";
 
@@ -229,6 +229,35 @@ test("a worker without usage or steer finishes through the shared branch and bou
   expect(JobMessage.placement(session, plain)).toBe("landed");
   expect(boundary()).toBeUndefined();
   expect(jobs.hasPending(PARENT)).toBe(false);
+});
+
+test("a queued delivery is available to a boundary only until its append starts", async () => {
+  const jobs = new Jobs();
+  const queued = Promise.withResolvers<JobDelivery>();
+  const appended = Promise.withResolvers<void>();
+  const session = { getBranch: () => [], getEntries: () => [] };
+  const boundary = () =>
+    jobs.due(PARENT, (message) => JobMessage.placement(session, message));
+  jobs.attach(PARENT, async (delivery) => {
+    delivery.queued();
+    queued.resolve(delivery);
+    await appended.promise;
+    return "landed";
+  });
+  jobs.recover(PARENT, {
+    customType: "bash_result",
+    content: "done",
+    display: true,
+    details: { jobId: "call", handle: "B1" },
+  });
+
+  const delivery = await queued.promise;
+  expect(jobs.hasDue(PARENT)).toBe(true);
+  expect(boundary()).toHaveLength(1);
+  expect(delivery.due(session)).toBe(true);
+  expect(boundary()).toHaveLength(0);
+  appended.resolve();
+  await jobs.idle(PARENT);
 });
 
 test("shutdown closes admission before asking even the first job to stop", async () => {

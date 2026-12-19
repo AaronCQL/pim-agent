@@ -15,7 +15,7 @@ import {
   getAgentDir,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
-import type { Api, Model, Usage } from "@earendil-works/pi-ai";
+import type { Api, Model, Usage, UserMessage } from "@earendil-works/pi-ai";
 import { Errors } from "../../shared/Errors";
 import type { PimExtensionName } from "../../shared/ExtensionToggles";
 import { SubagentLogs } from "../../shared/SubagentLogs";
@@ -229,6 +229,11 @@ export function childSession(
 ): SubagentSession {
   const childJobs =
     jobs === undefined ? undefined : new ChildJobs(jobs, session);
+  const steers = new WeakSet<UserMessage>();
+  const hasSteer = () =>
+    session.agent
+      .peekQueuedMessages()
+      .some((message) => message.role === "user" && steers.has(message));
   return {
     sessionId: session.sessionId,
     subscribe: (listener) => session.subscribe(listener),
@@ -237,12 +242,14 @@ export function childSession(
       if (childJobs?.steer(message)) {
         return;
       }
-      session.agent.steer({
+      const input: UserMessage = {
         role: "user",
         content: [{ type: "text", text: message }],
         timestamp: Date.now(),
-      });
-      Sleep.notifySteer(eventBus);
+      };
+      steers.add(input);
+      session.agent.steer(input);
+      Sleep.notifySteer(eventBus, hasSteer);
     },
     switchModel: async (model, thinkingLevel) => {
       await session.setModel(model);
@@ -350,20 +357,14 @@ async function drive(
   let abortRequested = false;
   let abortPromise: Promise<void> | undefined;
 
-  const ensureAbort = (): Promise<void> => {
-    if (!session) {
-      return Promise.resolve();
-    }
-    abortPromise ??= session.abort().catch(() => {});
-    return abortPromise;
-  };
+  const abort = () => session?.abort().catch(() => {});
 
   const onAbort = () => {
     abortRequested = true;
     unsubscribeJobs?.();
     unsubscribeJobs = undefined;
     run.notify?.cancel();
-    void ensureAbort();
+    abortPromise = abort();
   };
 
   try {
@@ -376,7 +377,13 @@ async function drive(
     });
     started.resolve(session);
     capture.noteSessionId(session.sessionId);
-    unsubscribe = session.subscribe((event) => capture.handle(event));
+    unsubscribe = session.subscribe((event) => {
+      // Pi is still idle during input and auth checks, so an earlier abort can miss this run.
+      if (event.type === "agent_start" && abortRequested) {
+        abortPromise = abort();
+      }
+      capture.handle(event);
+    });
     if (session.sessionId !== undefined && run.onChange) {
       unsubscribeJobs = run.jobs?.subscribe(session.sessionId, run.onChange);
     }
@@ -403,7 +410,7 @@ async function drive(
     started.resolve(undefined);
     signal.removeEventListener("abort", onAbort);
     unsubscribeJobs?.();
-    await ensureAbort();
+    await (abortPromise ?? abort());
     unsubscribe?.();
     await session?.jobs?.close();
     session?.dispose();

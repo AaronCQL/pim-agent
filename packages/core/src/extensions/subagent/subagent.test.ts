@@ -681,6 +681,29 @@ describe("startSubagent", () => {
     await expect(child.result).rejects.toThrow("Subagent failed: aborted");
   });
 
+  test("stop during prompt preflight aborts the run before its first request", async () => {
+    const preflight = Promise.withResolvers<void>();
+    let requestStarted = false;
+    const fake = new FakeSession(async (session) => {
+      await preflight.promise;
+      const idleAborts = session.abortCalls;
+      session.emit({ type: "agent_start" });
+      requestStarted = session.abortCalls === idleAborts;
+    });
+    const child = startSubagent("long", parent, {
+      createSession: async () => fake,
+    });
+    await until(() => fake.promptCalls === 1, "prompt preflight");
+
+    const stopped = child.stop();
+    preflight.resolve();
+    await stopped;
+
+    expect(requestStarted).toBe(false);
+    expect(fake.disposeCalls).toBe(1);
+    await expect(child.result).rejects.toThrow("Subagent failed: aborted");
+  });
+
   test("a child that never started cannot be steered", async () => {
     const child = startSubagent("boom", parent, {
       createSession: async () => {
