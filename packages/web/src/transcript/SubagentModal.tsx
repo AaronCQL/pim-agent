@@ -86,6 +86,9 @@ export function SubagentModal(props: { readonly store: SessionStore }) {
             {(active) => (
               <>
                 <span class="shrink-0 font-bold">{active().handle}</span>
+                <Show when={active().waitingForReply}>
+                  <span class="shrink-0 text-amber-400">Waiting for reply</span>
+                </Show>
                 <span class="min-w-0 flex-1 truncate text-neutral-400">
                   <Show when={JobLine.context(active())[0]}>
                     {(context) => <SpanText span={context()} />}

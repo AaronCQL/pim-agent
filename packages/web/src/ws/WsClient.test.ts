@@ -414,7 +414,7 @@ test("an upload reaches the transcript as a file, not as a path", async () => {
   expect(await fetched.text()).toBe("hello");
 });
 
-test("the model catalogue is asked for once and switching it lands on state", async () => {
+test("the model catalogue reflects global handoff changes and switching lands on state", async () => {
   const store = await connect();
 
   const first = await store.listModels();
@@ -427,7 +427,23 @@ test("the model catalogue is asked for once and switching it lands on state", as
     },
   ]);
   expect(first.thinkingLevels).toBeArray();
-  expect(await store.listModels()).toBe(first);
+  expect(first.autoHandoff).toEqual({ default: 70, models: {} });
+
+  const other = await connect();
+  await Promise.all([
+    store.setAutoHandoff(null, false),
+    other.setAutoHandoff("test/echo", 85),
+  ]);
+  await expect(store.setAutoHandoff(null, 100)).rejects.toThrow();
+  expect((await store.listModels()).autoHandoff).toEqual({
+    default: false,
+    models: { "test/echo": 85 },
+  });
+  await store.setAutoHandoff("test/echo", null);
+  expect((await other.listModels()).autoHandoff).toEqual({
+    default: false,
+    models: {},
+  });
 
   await store.setModel("test/echo");
   await until(() => store.state.model === "test/echo", "the model on state");

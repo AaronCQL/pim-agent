@@ -76,6 +76,7 @@ export type StatusDetails = {
     | "cost"
     | "contextTokens"
     | "contextWindow"
+    | "waitingForReply"
   >[];
   readonly id?: string;
 };

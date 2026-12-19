@@ -1,6 +1,7 @@
 import type { BashJobState } from "#core/extensions/bash/BashJob";
 import type { JobView } from "#core/jobs/Jobs";
 import type { JobState } from "#core/extensions/subagent/JobState";
+import type { AutoHandoffSettings } from "#core/shared/AutoHandoff";
 import type { DirectoryListing } from "#core/shared/Directories";
 import type { CommitResult, GitBranch } from "#core/shared/Git";
 import type { PickerItem } from "#core/picker/PickerItem";
@@ -449,6 +450,7 @@ export type ResponseEvent = {
   readonly scanned?: number;
   /** For `list_models`. */
   readonly models?: readonly ModelView[];
+  readonly autoHandoff?: AutoHandoffSettings;
   /** The current model's levels, for `list_models`. */
   readonly thinkingLevels?: readonly string[];
   /** For `list_extensions`. */

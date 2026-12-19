@@ -414,6 +414,10 @@ test("a background job runs in the header until its result, which then speaks fo
   const running = modal(host).querySelector("header [aria-label='Running']")!;
   expect(running.nextElementSibling?.textContent).toBe("j1");
 
+  offline.ingest(jobs(job("call_a", { startedAt, waitingForReply: true })));
+  flush();
+  expect(header()).toContain("Waiting for reply");
+
   offline.ingest(
     jobs(
       job("call_a", {

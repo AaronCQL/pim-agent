@@ -87,7 +87,27 @@ Pim revamps Pi's default tools (`bash`, `read`, `write`, `edit`) so they produce
 - **`grep`** - regex search across files with context lines, multiline matching, respects `.gitignore`
 - **`web_search`** - search the web via [Exa](https://exa.ai)/[Firecrawl](https://www.firecrawl.dev/)/[DuckDuckGo](https://duckduckgo.com/) with ranked results and snippets
 - **`web_fetch`** - fetch websites as Markdown via [Jina](https://jina.ai/reader/), with browser-rendered fallback via [`Bun.WebView`](https://bun.com/docs/runtime/webview)
-- **`subagent`** - delegate complex work to isolated async sub-sessions with full tool access
+- **`subagent`** - delegate work to isolated sessions. Background subagents can `notify` their parent when work is ready for review or ask a question and wait for a `steer` reply.
+
+### Automatic handoff
+
+At **70% context usage**, Pim asks the agent to write a handoff note and continue from that note with a fresh context. The transcript stays visible. This happens between tool batches, not during a command or model response. If the agent has finished answering, Pim waits for the next request. You can also run `/handoff` manually.
+
+In the web **Select Model** dialog, set the default percentage (1–99) or turn automatic handoff off. A model override applies across sessions, whether the model runs as the main agent, a subagent or a backup. Choose **Inherit** to use the default again. Turning off auto-handoff leaves Pi's own compaction settings alone.
+
+The same settings live in `~/.pim/settings.json`. For example, to use 70% by default, 65% for Astra, and no automatic handoff for one other model:
+
+```json
+{
+  "autoHandoff": {
+    "default": 70,
+    "models": {
+      "openai-codex/gpt-6.3-astra": 65,
+      "anthropic/claude-opus-4-8": false
+    }
+  }
+}
+```
 
 ## Terminal UI
 

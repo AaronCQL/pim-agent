@@ -6,6 +6,7 @@ import { JobLine } from "./JobLine";
 import {
   JobMessage,
   type JobResultMessage,
+  type JobUpdate,
   type Placement,
   type SessionBranches,
 } from "./JobMessage";
@@ -33,7 +34,7 @@ export type JobView = {
   readonly startedAt: number;
 } & Partial<JobUsage>;
 
-/** A job's message, held until it is on the parent's branch. A user stop can clear `wake`, and the job's result replace its notice, while a delivery waits, so read `wake` and `due` when appending. */
+/** A job's message, held until it is on the parent's branch. A user stop can clear `wake` while a delivery waits, so read `wake` and `due` when appending. */
 export type JobDelivery = {
   readonly message: JobMessage;
   readonly wake: boolean;
@@ -44,12 +45,16 @@ export type JobDelivery = {
 /** Appends only while the parent is idle, and only a message `JobDelivery.due` says is due right before it; a busy parent's turn boundary takes the message instead. Until it settles, it alone may append that message. Resolves to the message's placement afterwards: `due` means try again later. */
 export type JobDeliverer = (delivery: JobDelivery) => Promise<Placement>;
 
+export type SendJobUpdate = (
+  build: (identity: JobIdentity) => JobUpdate
+) => () => void;
+
 export type JobSpec<T> = {
   readonly callId: string;
   /** The highest handle number the parent's session already holds. */
   readonly lastHandle: number;
-  /** Starts the worker; it calls `onChange` on state or usage changes. */
-  readonly start: (onChange: () => void) => JobWorker<T>;
+  /** After start returns, the worker can send updates or report a state/usage change. */
+  readonly start: (onChange: () => void, send: SendJobUpdate) => JobWorker<T>;
 };
 
 export type JobsListener = (jobs: readonly JobView[]) => void;
@@ -68,7 +73,6 @@ type Job = JobIdentity & {
   result: JobResultMessage | undefined;
 };
 
-/** At most one per job: its result replaces its notice. */
 type Pending = JobDelivery & {
   wake: boolean;
   delivering: boolean;
@@ -80,7 +84,7 @@ type Pending = JobDelivery & {
 
 type Parent = {
   readonly running: Map<string, Job>;
-  readonly pending: Map<string, Pending>;
+  readonly pending: Set<Pending>;
   readonly listeners: Set<JobsListener>;
   deliverer: JobDeliverer | undefined;
 };
@@ -134,11 +138,8 @@ export class Jobs {
       }
       const { toolName, details: value } = entry.message;
       if (
-        !JobMessageKinds.kinds.some(
-          (kind) =>
-            kind.role === "result" &&
-            kind.kind === jobKind &&
-            kind.spawnTool === toolName
+        !JobMessageKinds.results.some(
+          (kind) => kind.kind === jobKind && kind.spawnTool === toolName
         )
       ) {
         continue;
@@ -168,14 +169,24 @@ export class Jobs {
       throw new Error(`job ${spec.callId} already exists`);
     }
     const parent = this.parentFor(parentSessionId);
-    const worker = spec.start(() => this.changed(parentSessionId, spec.callId));
+    const worker = spec.start(
+      () => this.emit(parentSessionId),
+      (build) => {
+        if (job.stop !== undefined || job.result !== undefined) {
+          throw new Error("The job is no longer running.");
+        }
+        const held = this.hold(parentSessionId, build(identity), true);
+        this.emit(parentSessionId);
+        return () => this.apply(parentSessionId, held, "landed");
+      }
+    );
     const kind = worker.kind;
     const taken = [
       spec.lastHandle,
       ...[...parent.running.values()].map((job) =>
         JobLine.handleNumber(job.handle, kind)
       ),
-      ...[...parent.pending.values()].map((item) =>
+      ...[...parent.pending].map((item) =>
         JobLine.handleNumber(item.message.details.handle, kind)
       ),
     ];
@@ -256,7 +267,11 @@ export class Jobs {
   public has(parentSessionId: string, id: string): boolean {
     const parent = this.parents.get(parentSessionId);
     return (
-      parent !== undefined && (parent.running.has(id) || parent.pending.has(id))
+      parent !== undefined &&
+      (parent.running.has(id) ||
+        parent.pending
+          .values()
+          .some((item) => item.message.details.jobId === id))
     );
   }
 
@@ -374,8 +389,7 @@ export class Jobs {
 
   /** Hands every held message to the attached deliverer; one already on its way is retried if it comes back deferred. */
   public flush(parentSessionId: string): void {
-    for (const item of this.parents.get(parentSessionId)?.pending.values() ??
-      []) {
+    for (const item of this.parents.get(parentSessionId)?.pending ?? []) {
       this.deliver(parentSessionId, item);
     }
   }
@@ -387,7 +401,7 @@ export class Jobs {
   ): readonly JobDelivery[] {
     const parent = this.parents.get(parentSessionId);
     const due: JobDelivery[] = [];
-    for (const item of parent?.pending.values() ?? []) {
+    for (const item of parent?.pending ?? []) {
       const where = place(item.message);
       this.apply(parentSessionId, item, where);
       if (where === "due" && !item.delivering) {
@@ -452,8 +466,7 @@ export class Jobs {
   }
 
   private silence(parentSessionId: string): void {
-    for (const item of this.parents.get(parentSessionId)?.pending.values() ??
-      []) {
+    for (const item of this.parents.get(parentSessionId)?.pending ?? []) {
       item.wake = false;
     }
   }
@@ -497,7 +510,6 @@ export class Jobs {
     job.result = result;
     job.settled.resolve(result);
     if (job.stop?.by === "agent") {
-      parent.pending.delete(job.jobId);
       this.prune(parentSessionId);
       this.drainChanged();
     } else {
@@ -507,23 +519,11 @@ export class Jobs {
     return result;
   }
 
-  private changed(parentSessionId: string, jobId: string): void {
-    const job = this.parents.get(parentSessionId)?.running.get(jobId);
-    if (job !== undefined && job.stop === undefined) {
-      const notice = job.worker.notice?.(this.status(job));
-      if (notice !== undefined) {
-        this.hold(parentSessionId, notice, true);
-      }
-    }
-    this.emit(parentSessionId);
-  }
-
-  /** Replaces the job's held notice, if any. */
   private hold(
     parentSessionId: string,
     message: JobMessage,
     wake: boolean
-  ): void {
+  ): Pending {
     const item: Pending = {
       message,
       wake,
@@ -534,20 +534,16 @@ export class Jobs {
       again: false,
       away: false,
     };
-    this.parentFor(parentSessionId).pending.set(message.details.jobId, item);
+    this.parentFor(parentSessionId).pending.add(item);
     this.flush(parentSessionId);
+    return item;
   }
 
-  /** The job's held message is still this one. */
   private holds(parentSessionId: string, item: Pending): boolean {
-    return (
-      this.parents
-        .get(parentSessionId)
-        ?.pending.get(item.message.details.jobId) === item
-    );
+    return this.parents.get(parentSessionId)?.pending.has(item) ?? false;
   }
 
-  /** Settles a landed message; otherwise records whether its spawn is on another branch. Ignores a replaced one. */
+  /** Settles a landed message; otherwise records whether its spawn is on another branch. */
   private apply(
     parentSessionId: string,
     item: Pending,
@@ -556,9 +552,8 @@ export class Jobs {
     if (!this.holds(parentSessionId, item)) {
       return;
     }
-    const jobId = item.message.details.jobId;
     if (where === "landed") {
-      this.parentFor(parentSessionId).pending.delete(jobId);
+      this.parentFor(parentSessionId).pending.delete(item);
       this.prune(parentSessionId);
       this.drainChanged();
       return;
@@ -639,7 +634,7 @@ export class Jobs {
     if (parent === undefined) {
       parent = {
         running: new Map(),
-        pending: new Map(),
+        pending: new Set(),
         listeners: new Set(),
         deliverer: undefined,
       };

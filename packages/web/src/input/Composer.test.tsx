@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createSignal, flush } from "solid-js";
 
 import type { PickerItem } from "#core/picker/PickerItem";
+import type { AutoHandoffSettings } from "#core/shared/AutoHandoff";
 import type { ServerEvent } from "#protocol/ServerEvent";
 import { SessionStore } from "../session/SessionStore";
 import { mountPoint } from "../test/dom";
@@ -841,6 +842,98 @@ test("one pill opens the main agent's and the subagents' model and effort", asyn
   expect(titled("Subagent backup").textContent).toBe("Haiku");
   await choose("Subagent backup", "No backup");
   expect(seen.at(-1)).toMatchObject({ type: "set_subagent", backup: null });
+});
+
+test("auto-handoff saves a default and one override per distinct selected model", async () => {
+  const store = offline();
+  const main = "test/sonnet";
+  const child = "test/haiku";
+  const backup = "other/haiku";
+  let settings: AutoHandoffSettings = {
+    default: 70,
+    models: { [child]: false },
+  };
+  const seen = answers(store, (command) => {
+    if (command.type === "list_models") {
+      return {
+        models: [main, child, backup].map((id) => ({
+          id,
+          provider: id.split("/")[0],
+          label: id,
+          thinkingLevels: [],
+        })),
+        autoHandoff: settings,
+      };
+    }
+    if (command.type === "set_auto_handoff" && command.percent === 50) {
+      return { success: false };
+    }
+  });
+  store.ingest(attached());
+  store.ingest(
+    sessionState({ model: main, subagent: { model: child, backup: child } })
+  );
+  const { host } = paint(store);
+  host
+    .querySelector<HTMLButtonElement>(
+      'button[title="Model and effort · subagents differ"]'
+    )!
+    .click();
+  flush();
+  const fields = () =>
+    host.querySelectorAll<HTMLInputElement>('input[type="number"]');
+  await until(
+    () => fields().length === 3,
+    "default, main and shared child/backup thresholds"
+  );
+  const field = (name: string) =>
+    host.querySelector<HTMLInputElement>(
+      `[aria-label="${name} handoff percentage"]`
+    )!;
+  const set = (name: string, value: string) => {
+    const input = field(name);
+    input.value = value;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const button = (name: string, label: string) =>
+    [
+      ...host.querySelectorAll<HTMLButtonElement>(
+        `[role="group"][aria-label="${name}"] button`
+      ),
+    ].find((el) => el.textContent === label)!;
+  expect(field("Default").value).toBe("70");
+  expect(button(child, "Off").getAttribute("aria-pressed")).toBe("true");
+  set("Default", "100");
+  expect(field("Default").value).toBe("70");
+  settings = { ...settings, default: 99 };
+  set("Default", "99");
+  await until(() => field(main).placeholder === "99", "inherited percentage");
+  settings = { ...settings, models: {} };
+  button(child, "Inherit").click();
+  await until(() => field(child).placeholder === "99", "cleared override");
+  store.ingest(
+    sessionState({ model: main, subagent: { model: child, backup } })
+  );
+  flush();
+  expect(fields()).toHaveLength(4);
+  settings = { default: false, models: { [backup]: 1, [main]: false } };
+  set(backup, "1");
+  button(main, "Off").click();
+  button("Default", "Off").click();
+  expect(seen.filter(({ type }) => type === "set_auto_handoff")).toEqual([
+    { type: "set_auto_handoff", model: null, percent: 99 },
+    { type: "set_auto_handoff", model: child, percent: null },
+    { type: "set_auto_handoff", model: backup, percent: 1 },
+    { type: "set_auto_handoff", model: main, percent: false },
+    { type: "set_auto_handoff", model: null, percent: false },
+  ]);
+  await until(() => field("Default").value === "", "disabled default");
+  set(backup, "50");
+  await until(
+    () => host.querySelector('[role="alert"]') !== null,
+    "refused save"
+  );
+  expect(field(backup).value).toBe("1");
 });
 
 test("a foreign lease wears the reason and keeps the words typed", async () => {

@@ -18,6 +18,7 @@ import {
   withWindow,
 } from "#core/extensions/subagent/fixtures/session";
 import { startSubagent } from "#core/extensions/subagent/subagent";
+import { Notify } from "#core/extensions/subagent/Notify";
 import { SubagentWorker } from "#core/extensions/subagent/SubagentWorker";
 import { Jobs } from "#core/jobs/Jobs";
 import {
@@ -279,18 +280,22 @@ describe("background jobs", () => {
       callId: string,
       contextWindow?: number
     ): Promise<HeldSession> => {
-      const child = new HeldSession();
+      let child!: HeldSession;
       jobs.spawn(sessionId, {
         callId,
         lastHandle: 0,
-        start: (onChange) =>
-          SubagentWorker.of(
+        start: (onChange, send) => {
+          const notify = new Notify(send, onChange);
+          child = new HeldSession(notify);
+          return SubagentWorker.of(
             `task ${callId}`,
             startSubagent(`task ${callId}`, withWindow(parent, contextWindow), {
               createSession: async () => child,
               onChange,
+              notify,
             })
-          ),
+          );
+        },
       });
       await until(() => child.promptCalls === 1, "the child prompt");
       return child;
@@ -320,17 +325,15 @@ describe("background jobs", () => {
     expect(session.pinned).toBe(false);
   });
 
-  test("a job's context notice wakes the chat while the job runs on", async () => {
+  test("a child's explicit update wakes the chat while the job runs on", async () => {
     const { api, session, sessionId, spawn } = await chatSession();
     const child = await spawn("call-1", 10_000);
     await until(() => api.sent.length === 2, "the jobs message");
 
-    child.fill(4_500);
+    await child.notify("Ready for review");
     await until(() => api.sent.includes("<p>reply 2</p>"), "the woken reply");
 
-    expect(prompts[1]).toContain(
-      "[subagent job S1 at 45% context, still running]"
-    );
+    expect(prompts[1]).toContain("Ready for review");
     expect(jobs.hasRunning(sessionId)).toBe(true);
     expect(await results()).toEqual([]);
     expect(session.pinned).toBe(true);

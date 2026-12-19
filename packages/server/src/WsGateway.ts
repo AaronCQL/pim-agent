@@ -4,6 +4,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 
 import { Attachments } from "#core/attachments/Attachments";
+import { AutoHandoff } from "#core/shared/AutoHandoff";
 import { Directories } from "#core/shared/Directories";
 import { Git } from "#core/shared/Git";
 import { GitMonitor, type GitRun } from "#core/shared/GitMonitor";
@@ -378,9 +379,13 @@ export class WsGateway {
         await this.meta.setPinOrder(command.order);
         this.broadcast({ type: "pins_changed", order: await this.meta.pins() });
         return {};
+      case "set_auto_handoff":
+        await AutoHandoff.set(command.model, command.percent);
+        return {};
       case "list_models":
         return {
           models: this.registry.models(),
+          autoHandoff: await AutoHandoff.settings(),
           thinkingLevels:
             this.streamFor(connection)?.host.supportedThinkingLevels ?? [],
         };

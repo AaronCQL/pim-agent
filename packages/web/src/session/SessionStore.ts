@@ -70,6 +70,7 @@ export type { LiveMessage, PendingMessage } from "./fold";
 
 export type ModelCatalogue = {
   readonly models: readonly ModelView[];
+  readonly autoHandoff?: ResponseEvent["autoHandoff"];
   readonly thinkingLevels: readonly string[];
 };
 
@@ -246,7 +247,6 @@ export class SessionStore {
   public readonly state: Store<SessionState>;
   private readonly setState: StoreSetter<SessionState>;
   private optimisticId = 0;
-  private catalogue: Promise<ModelCatalogue> | undefined;
   private roster: Promise<readonly ExtensionEntry[]> | undefined;
   private readonly drafts: Drafts;
   private readonly detachAttention: () => void;
@@ -1171,19 +1171,25 @@ export class SessionStore {
     this.drafts.setDraftText(text);
   }
 
-  /** Cached until a request fails. */
-  public listModels(): Promise<ModelCatalogue> {
-    this.catalogue ??= this.client
+  public async listModels(): Promise<ModelCatalogue> {
+    const response = await this.client
       .send({ type: "list_models" })
-      .then((response) => ({
-        models: response.models ?? [],
-        thinkingLevels: response.thinkingLevels ?? [],
-      }))
-      .catch(() => {
-        this.catalogue = undefined;
-        return { models: [], thinkingLevels: [] };
-      });
-    return this.catalogue;
+      .catch(() => undefined);
+    return {
+      models: response?.models ?? [],
+      thinkingLevels: response?.thinkingLevels ?? [],
+      autoHandoff: response?.autoHandoff,
+    };
+  }
+
+  public setAutoHandoff(
+    model: string | null,
+    percent: number | false | null
+  ): Promise<void> {
+    return this.demand(
+      { type: "set_auto_handoff", model, percent },
+      "the server refused the handoff setting"
+    );
   }
 
   public async setModel(id: string): Promise<void> {

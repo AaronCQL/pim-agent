@@ -18,6 +18,7 @@ import { SubagentResult } from "#core/extensions/subagent/SubagentResult";
 import { EventLog, type LoggedEntry } from "#core/session/EventLog";
 import { MessageText } from "#core/session/MessageText";
 import { UserPrompt } from "#core/session/UserPrompt";
+import { Json } from "#core/shared/Json";
 import { Tools } from "#core/shared/Tools";
 import type { DurableEvent, ToolCallView } from "#protocol/ServerEvent";
 import { attachmentView } from "./AttachmentEndpoint";
@@ -121,7 +122,10 @@ export class SessionProjection {
         seq,
         type: "notice",
         severity: "info",
-        text: `Context compacted (${entry.tokensBefore} tokens before).`,
+        text:
+          Json.asRecord(entry.details)?.["type"] === "handoff"
+            ? `Context handed off (${entry.tokensBefore} tokens before).`
+            : `Context compacted (${entry.tokensBefore} tokens before).`,
       };
     }
     if (entry.type === "custom_message") {

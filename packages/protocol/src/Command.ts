@@ -124,6 +124,13 @@ export type Command =
     }
   /** Also returns the current model's thinking levels. */
   | { readonly id: string; readonly type: "list_models" }
+  /** `null` model sets the global default; `null` percent clears the setting. */
+  | {
+      readonly id: string;
+      readonly type: "set_auto_handoff";
+      readonly model: string | null;
+      readonly percent: number | false | null;
+    }
   /** Read against the connection's cwd when it has one. */
   | { readonly id: string; readonly type: "list_extensions" }
   /** Sessions pick it up when they next rebuild their agent. */

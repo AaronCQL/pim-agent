@@ -12,6 +12,7 @@ import { Format } from "../../shared/Format";
 import { Json } from "../../shared/Json";
 import { SubagentLogs } from "../../shared/SubagentLogs";
 import { Tools } from "../../shared/Tools";
+import { Notify } from "./Notify";
 import { subagentView } from "./render";
 import {
   subagentSchema,
@@ -53,6 +54,7 @@ const SYNC_DESCRIPTION =
 const ASYNC_DESCRIPTION =
   "Run tasks in background subagents, each with a fresh context. " +
   "A spawn returns a handle (S1) at once; its result arrives later as a subagent_result message that wakes you. " +
+  "Children can notify you of updates or questions. Reply to a waiting child with steer. " +
   SHARED;
 
 function text(value: string): Result["content"] {
@@ -98,6 +100,7 @@ function statusDetails(views: readonly JobView[]): StatusDetails["jobs"] {
     cost: job.cost,
     contextTokens: job.contextTokens,
     contextWindow: job.contextWindow,
+    waitingForReply: job.waitingForReply,
   }));
 }
 
@@ -241,10 +244,14 @@ export default function (options: SubagentOptions = {}): ExtensionFactory {
       const job = jobs.spawn(ctx.sessionManager.getSessionId(), {
         callId,
         lastHandle: Jobs.lastHandle(entries, "subagent"),
-        start: (onChange) =>
+        start: (onChange, send) =>
           SubagentWorker.of(
             prompt,
-            startSubagent(prompt, parent, { ...run, onChange })
+            startSubagent(prompt, parent, {
+              ...run,
+              onChange,
+              notify: new Notify(send, onChange),
+            })
           ),
       });
       return {

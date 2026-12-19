@@ -82,7 +82,7 @@ export function subagentResultView(
   };
 }
 
-/** A running job's context notice, as a subagent row. */
+/** A child message or legacy context notice, as a subagent row. */
 export function subagentNoticeView(details: SubagentNoticeDetails): ToolView {
   return {
     label: "Subagent",
@@ -92,7 +92,12 @@ export function subagentNoticeView(details: SubagentNoticeDetails): ToolView {
       { text: details.handle },
       {
         text: SubagentNotice.line(details),
-        tone: JobLine.tone(details) ?? "warning",
+        tone:
+          "message" in details
+            ? details.waitForReply
+              ? "warning"
+              : "accent"
+            : (JobLine.tone(details) ?? "warning"),
       },
     ]),
   };

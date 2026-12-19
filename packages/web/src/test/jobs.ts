@@ -139,10 +139,6 @@ export function notice(seq: number, jobId = "call_a"): ServerEvent {
       handle: "j1",
       contextTokens: 80_000,
       contextWindow: 200_000,
-      turns: 2,
-      elapsedMs: 60_000,
-      cost: 0.4,
-      tools: [],
     }),
   };
 }

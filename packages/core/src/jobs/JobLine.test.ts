@@ -21,6 +21,15 @@ test("parts are the handle, the usage stats and the elapsed time", () => {
   });
 });
 
+test("waiting for reply is visible alongside usage", () => {
+  const waiting = { ...job, waitingForReply: true };
+  expect(JobLine.parts(waiting, 0).stats).toEqual([
+    { text: "waiting for reply", tone: "warning" },
+    { text: "4 turns" },
+    { text: "$0.12" },
+  ]);
+});
+
 test("usage adds the context share only when both sides are known", () => {
   const usage = { turns: 1, cost: 0 };
   const texts = (job: Parameters<typeof JobLine.usage>[0]) =>

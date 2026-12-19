@@ -1,11 +1,25 @@
+import { mkdir, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 
 import { Fs } from "./Fs";
+import { FsErrors } from "./FsErrors";
 import { Paths } from "./Paths";
 
+const Percent = Type.Union([
+  Type.Literal(false),
+  Type.Integer({ minimum: 1, maximum: 99 }),
+]);
+
 const Schema = Type.Object({
+  autoHandoff: Type.Object(
+    {
+      default: Type.Optional(Percent),
+      models: Type.Optional(Type.Record(Type.String(), Percent)),
+    },
+    { default: {} }
+  ),
   extensions: Type.Object(
     {
       toggles: Type.Record(Type.String(), Type.Boolean(), { default: {} }),
@@ -40,26 +54,10 @@ const Schema = Type.Object({
 
 type Settings = Static<typeof Schema>;
 
-let loaded: Promise<Settings> | undefined;
-let loadedPath: string | undefined;
 const writes = Fs.serialised();
 
 function path(): string {
   return join(Paths.pimHomeDir(), "settings.json");
-}
-
-function load(): Promise<Settings> {
-  const settingsPath = path();
-  if (loadedPath !== settingsPath) {
-    loaded = undefined;
-    loadedPath = settingsPath;
-  }
-  loaded ??= (async () => {
-    const raw = await Fs.readJsonOr<unknown>(settingsPath, {});
-    const filled = Value.Default(Schema, raw);
-    return Value.Check(Schema, filled) ? filled : Value.Create(Schema);
-  })();
-  return loaded;
 }
 
 function getExaApiKey(): Promise<string | undefined> {
@@ -88,7 +86,9 @@ function normalize(value: string | undefined): string | undefined {
 }
 
 async function get<K extends keyof Settings>(key: K): Promise<Settings[K]> {
-  return (await load())[key];
+  const raw = await Fs.readJsonOr<unknown>(path(), {});
+  const filled = Value.Default(Schema, raw);
+  return (Value.Check(Schema, filled) ? filled : Value.Create(Schema))[key];
 }
 
 function set<K extends keyof Settings>(
@@ -98,21 +98,49 @@ function set<K extends keyof Settings>(
   return update(key, () => value);
 }
 
+async function acquire(lock: string): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    try {
+      await mkdir(lock);
+      return;
+    } catch (error) {
+      if (FsErrors.code(error) !== "EEXIST") {
+        throw error;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Settings busy. If no process is writing, remove ${lock}`
+        );
+      }
+      await Bun.sleep(20);
+    }
+  }
+}
+
 function update<K extends keyof Settings>(
   key: K,
   mutate: (current: Settings[K]) => Settings[K]
 ): Promise<void> {
   return writes.run(async () => {
-    const current = await load();
-    const next: Settings = { ...current, [key]: mutate(current[key]) };
-    if (!Value.Check(Schema, next)) {
-      throw new Error(`Invalid value for pim setting "${String(key)}"`);
-    }
     const settingsPath = path();
-    loaded = Promise.resolve(next);
-    loadedPath = settingsPath;
     await Paths.ensurePimHome();
-    await Fs.writeJson(settingsPath, next);
+    const lock = `${settingsPath}.lock`;
+    await acquire(lock);
+    try {
+      const raw = await Fs.readJsonOrEmpty<unknown>(settingsPath, {});
+      const current = Value.Default(Schema, raw);
+      if (!Value.Check(Schema, current)) {
+        throw new Error(`Invalid settings in ${settingsPath}`);
+      }
+      const next: Settings = { ...current, [key]: mutate(current[key]) };
+      if (!Value.Check(Schema, next)) {
+        throw new Error(`Invalid value for pim setting "${String(key)}"`);
+      }
+      await Fs.writeJson(settingsPath, next);
+    } finally {
+      await rmdir(lock);
+    }
   });
 }
 

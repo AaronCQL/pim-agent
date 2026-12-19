@@ -83,6 +83,9 @@ function context(usage: ContextUsage): readonly Span[] {
 /** `4 turns`, `$0.12`, then `5.0%/1.0M` when the context is known, toned by how full it is. */
 function usage(job: Partial<JobUsage>): readonly Span[] {
   return [
+    ...(job.waitingForReply
+      ? [{ text: "waiting for reply", tone: "warning" as const }]
+      : []),
     ...(job.turns === undefined
       ? []
       : [{ text: Format.count(job.turns, "turn") }]),
@@ -128,6 +131,7 @@ function text(job: JobView, now: number): string {
 
 export const JobLine = {
   SEPARATOR,
+  oneLine,
   row,
   share,
   fill,

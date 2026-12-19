@@ -5,6 +5,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { Tools } from "../../shared/Tools";
+import { Automatic } from "./Automatic";
 import { Handoff, type HandoffDetails } from "./Handoff";
 
 function handedOff(event: TurnEndEvent): string | undefined {
@@ -26,11 +27,12 @@ export default function (pi: ExtensionAPI): void {
   let asked = false;
   let settle: (() => void) | undefined;
 
+  Automatic.register(pi, () => asked);
+
   Tools.register(pi, {
     name: Handoff.TOOL,
     label: "Handoff",
-    description:
-      "Clear your context, carrying over only the note you pass. Only call this when a handoff instruction asks you to.",
+    description: Handoff.description,
     parameters: Handoff.schema,
     renderShell: "self",
     effect: { kind: "readOnly" },
@@ -45,7 +47,7 @@ export default function (pi: ExtensionAPI): void {
         tokensBefore: ctx.getContextUsage()?.tokens ?? 0,
         tokensAfter: estimateTokens({
           role: "user",
-          content: Handoff.noteMessage(note).content,
+          content: Handoff.compaction(note).summary,
           timestamp: Date.now(),
         }),
       };
@@ -73,23 +75,16 @@ export default function (pi: ExtensionAPI): void {
       return undefined;
     }
     asked = false;
-    const branch = ctx.sessionManager.getBranch();
-    const ids = new Set(branch.map((entry) => entry.id));
-    const committed = (id: string): boolean => ids.has(id);
     if (note !== undefined) {
-      return {
-        entries: [
-          ...event.entries,
-          ...Handoff.omissions(event.context.contextEntries, committed),
-          Handoff.noteMessage(note),
-        ],
-      };
+      return { entries: [Handoff.compaction(note), ...event.entries] };
     }
-    const requestEntry = branch.findLast(
-      (entry) =>
-        entry.type === "custom_message" &&
-        entry.customType === Handoff.REQUEST_TYPE
-    );
+    const requestEntry = ctx.sessionManager
+      .getBranch()
+      .findLast(
+        (entry) =>
+          entry.type === "custom_message" &&
+          entry.customType === Handoff.REQUEST_TYPE
+      );
     return requestEntry === undefined
       ? undefined
       : {

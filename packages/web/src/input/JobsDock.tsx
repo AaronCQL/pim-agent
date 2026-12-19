@@ -32,6 +32,9 @@ function Dock(props: { readonly store: SessionStore }) {
   const [unfolded, setUnfolded] = createSignal(false);
   const jobs = (): readonly JobView[] => props.store.state.jobs;
   const folds = createMemo(() => jobs().length > UNFOLDED);
+  const waiting = createMemo(
+    () => jobs().filter((job) => job.waitingForReply).length
+  );
 
   return (
     <section
@@ -50,6 +53,9 @@ function Dock(props: { readonly store: SessionStore }) {
           <Spinner />
           <span class="min-w-0 flex-1 truncate">
             {`${jobs().length} jobs running`}
+            <Show when={waiting() > 0}>
+              <span class="text-amber-400">{` · ${waiting()} waiting for reply`}</span>
+            </Show>
           </span>
           <span class="shrink-0 tabular-nums text-neutral-400">
             {Format.formatElapsed(now() - jobs()[0]!.startedAt)}

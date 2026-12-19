@@ -264,6 +264,18 @@ test("more than three jobs fold behind one line that opens onto them all", () =>
   expect(rows(host)).toHaveLength(1);
 });
 
+test("a subagent's question is visible even when jobs are folded", () => {
+  const { store } = connected();
+  const question = job("a", { waitingForReply: true });
+  feed(store, jobs(question, job("b"), job("c"), job("d")));
+  const host = paint(store);
+  expect(summary(host)?.textContent).toContain("1 waiting for reply");
+  feed(store, jobs(question));
+  expect(rows(host)[0]?.textContent).toContain("waiting for reply");
+  feed(store, jobs(job("a")));
+  expect(host.textContent).not.toContain("waiting for reply");
+});
+
 test("switching session takes the other session's jobs off the dock", () => {
   const { store } = connected();
   feed(store, jobs(job("a")));

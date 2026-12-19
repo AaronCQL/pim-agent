@@ -80,7 +80,7 @@ function notifySteer(events: EventBus): void {
   events.emit(STEER, undefined);
 }
 
-/** Registers `sleep`, active only while the session's model `suits` it. It wakes early on a job's result or notice, or a steer. */
+/** Registers `sleep`, active only while the session's model `suits` it. It wakes early on a job's result or message, or a steer. */
 function register(pi: ExtensionAPI, jobs: Jobs): void {
   const nap = (
     sessionId: string,
@@ -123,7 +123,7 @@ function register(pi: ExtensionAPI, jobs: Jobs): void {
     name: TOOL,
     label: "Sleep",
     description:
-      "Pause execution for a specified duration. The sleep ends early when new input arrives for the active turn: a background job's result, or a message from the user. Returns the elapsed wall-clock time.",
+      "Pause execution for a specified duration. The sleep ends early when new input arrives for the active turn: a background job's result or message, or a message from the user. Returns the elapsed wall-clock time.",
     parameters: schema,
     defaultActive: false,
     renderShell: "self",

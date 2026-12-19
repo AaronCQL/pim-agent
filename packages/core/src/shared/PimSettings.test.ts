@@ -57,6 +57,7 @@ describe("PimSettings", () => {
     const path = PimSettings.path();
     expect(path).toBe(join(home, "settings.json"));
     expect(await Bun.file(path).json()).toEqual({
+      autoHandoff: {},
       extensions: { toggles: {} },
       exa: { apiKey: "exa-test" },
       jina: { apiKey: "jina-test" },

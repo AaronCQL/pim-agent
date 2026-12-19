@@ -145,8 +145,8 @@ function withJobs({
   const loaded = load(
     {
       jobs,
-      createSession: async () => {
-        const session = new HeldSession();
+      createSession: async (_parent, spec) => {
+        const session = new HeldSession(spec.notify);
         sessions.push(session);
         return session;
       },
@@ -320,6 +320,7 @@ describe("subagent tool, in the background", () => {
         "startedAt",
         "title",
         "turns",
+        "waitingForReply",
       ],
       [
         "contextTokens",
@@ -330,6 +331,7 @@ describe("subagent tool, in the background", () => {
         "startedAt",
         "title",
         "turns",
+        "waitingForReply",
       ],
     ]);
 
@@ -659,65 +661,136 @@ describe("subagent delivery at turn boundaries", () => {
   );
 });
 
-describe("subagent context notice", () => {
-  test("a busy run's turn boundary appends a job's notice once, continuing the run, and the job runs on", async () => {
-    const { boundary, branch, jobs, spawn } = withJobs({
-      busy: () => true,
+describe("child notify", () => {
+  test("only explicit messages wake an idle parent, never context or progress", async () => {
+    const { jobs, noticed, spawn } = withJobs({
       contextWindow: 100_000,
     });
     const session = await spawn("call-1");
     session.fill(41_000);
-
-    let proposal: BoundaryResult | undefined;
-    await until(async () => {
-      proposal = await boundary("turn_end");
-      return proposal !== undefined;
-    }, "a boundary to take the notice");
-
-    expect(proposal).toMatchObject({
-      entries: [
-        {
-          type: "custom_message",
-          customType: "subagent_notice",
-          display: true,
-          content: expect.stringContaining(
-            "[subagent job S1 at 41% context, still running]\n1 turn · $0.00 · 41.0%/100K · 0s\n"
-          ),
-          details: { jobId: "call-1", handle: "S1", contextTokens: 41_000 },
+    session.fill(71_000);
+    expect(jobs.list(PARENT)[0]?.contextTokens).toBe(71_000);
+    expect(noticed).toEqual([]);
+    await session.notify("Ready to test");
+    expect(noticed).toMatchObject([
+      {
+        wake: true,
+        notice: {
+          details: {
+            jobId: "call-1",
+            handle: "S1",
+            message: "Ready to test",
+            waitForReply: false,
+          },
         },
-      ],
-      continue: true,
-    });
-    expect(await boundary("agent_before_settle")).toBeUndefined();
-    expect(jobs.hasRunning(PARENT)).toBe(true);
-
-    session.finish("the answer");
-    await until(() => !jobs.hasRunning(PARENT), "the job to finish");
-    expect((await boundary("turn_end"))?.entries).toMatchObject([
-      { customType: "subagent_result" },
+      },
     ]);
-    expect(answers(branch, "call-1", "subagent_notice")).toBe(1);
-    expect(answers(branch, "call-1")).toBe(1);
+    await jobs.stopAll(PARENT, { by: "user" });
   });
 
-  test("an idle parent is woken with the notice, which reloads never deliver again", async () => {
-    const { emit, branch, jobs, noticed, spawn } = withJobs({
-      contextWindow: 100_000,
+  test("a busy parent gets each message and the final result exactly once", async () => {
+    const { jobs, spawn, boundary } = withJobs({ busy: () => true });
+    const session = await spawn("call-1");
+    await session.notify("Ready");
+    await session.notify("Ready");
+    session.finish("Done");
+    await until(() => !jobs.hasRunning(PARENT), "job to finish");
+    expect(await boundary("turn_end")).toMatchObject({
+      continue: true,
+      entries: [
+        { customType: "subagent_notice", details: { message: "Ready" } },
+        { customType: "subagent_notice", details: { message: "Ready" } },
+        { customType: "subagent_result" },
+      ],
+    });
+    expect(await boundary("agent_before_settle")).toBeUndefined();
+    expect(jobs.hasPending(PARENT)).toBe(false);
+  });
+
+  test("a message already in flight remains due after the result lands", async () => {
+    const { jobs, spawn, branch } = withJobs();
+    const release = Promise.withResolvers<void>();
+    const manager = {
+      getBranch: () => branch as never,
+      getEntries: () => branch as never,
+    };
+    jobs.attach(PARENT, async (delivery) => {
+      if (delivery.message.customType === "subagent_notice") {
+        await release.promise;
+      }
+      if (delivery.due(manager)) {
+        branch.push({ type: "custom_message", ...delivery.message });
+      }
+      return JobMessage.placement(manager, delivery.message);
     });
     const session = await spawn("call-1");
-    session.fill(45_000);
-    await until(() => noticed.length === 1, "the notice");
-
-    expect(noticed[0]?.wake).toBe(true);
-    expect(noticed[0]?.notice.details.handle).toBe("S1");
-    await emit("session_start", { reason: "reload" });
-    await emit("session_tree");
-    session.fill(60_000);
-    await until(() => !jobs.hasDue(PARENT), "the retries");
-
-    expect(noticed).toHaveLength(1);
+    await session.notify("Review the patch");
+    session.finish("Done");
+    await until(() => answers(branch, "call-1") === 1, "the result to land");
+    release.resolve();
+    await jobs.idle(PARENT);
     expect(answers(branch, "call-1", "subagent_notice")).toBe(1);
+  });
+
+  test("a busy parent isn't asked again after answering or cancelling a question", async () => {
+    const { jobs, spawn, boundary } = withJobs({ busy: () => true });
+    const session = await spawn("call-1");
+    await session.notify("Ready for review");
+    const answered = session.notify("Review now?", true);
+    await jobs.steer(PARENT, "S1", "Yes");
+    expect(await answered).toBe("Yes");
+    const cancelled = session.notify("And deploy?", true);
+    const stopping = jobs.stop(PARENT, "S1", { by: "agent" });
+    await expect(cancelled).rejects.toThrow("cancelled");
+    await stopping;
+    expect(await boundary("turn_end")).toMatchObject({
+      entries: [
+        {
+          customType: "subagent_notice",
+          details: { message: "Ready for review" },
+        },
+      ],
+    });
+  });
+
+  test("the next steer answers a blocking question once, with waiting visible until then", async () => {
+    const { jobs, spawn, call, noticed } = withJobs();
+    const session = await spawn("call-1");
+    const waiting: boolean[] = [];
+    const off = jobs.subscribe(PARENT, (views) =>
+      waiting.push(!!views[0]?.waitingForReply)
+    );
+    const answer = session.notify("Which target?", true);
+    expect(noticed[0]?.notice.content).toContain('action="steer"');
+    expect(noticed[0]?.wake).toBe(true);
+    for (const id of [undefined, "S1"]) {
+      const status = await call("status", { action: "status", id });
+      expect(textOf(status)).toContain("waiting for reply");
+      expect(status.details).toMatchObject({
+        jobs: [{ waitingForReply: true }],
+      });
+    }
+    await call("steer", { action: "steer", id: "S1", message: "Linux" });
+    expect(await answer).toBe("Linux");
+    expect(waiting).toEqual([true, false]);
+    off();
+    await jobs.steer(PARENT, "S1", "Also check macOS");
+    expect(session.steered).toEqual(["Also check macOS"]);
     await jobs.stopAll(PARENT, { by: "user" });
+  });
+
+  test("tool cancellation clears a wait; stopping the job cancels the next one", async () => {
+    const { jobs, spawn } = withJobs();
+    const session = await spawn("call-1");
+    const controller = new AbortController();
+    const first = session.notify("Proceed?", true, controller.signal);
+    controller.abort();
+    await expect(first).rejects.toThrow("cancelled");
+    expect(jobs.list(PARENT)[0]?.waitingForReply).toBeFalsy();
+    const second = session.notify("Continue?", true);
+    const stopped = jobs.stop(PARENT, "S1", { by: "agent" });
+    await expect(second).rejects.toThrow("cancelled");
+    await stopped;
   });
 });
 

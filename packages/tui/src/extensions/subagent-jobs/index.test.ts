@@ -25,6 +25,7 @@ import {
 } from "#core/extensions/subagent/fixtures/session";
 import type { JobMessage } from "#core/jobs/JobMessage";
 import { startSubagent } from "#core/extensions/subagent/subagent";
+import { Notify } from "#core/extensions/subagent/Notify";
 import { SubagentWorker } from "#core/extensions/subagent/SubagentWorker";
 import { type JobView, Jobs } from "#core/jobs/Jobs";
 import type { SubagentResultMessage } from "#core/extensions/subagent/SubagentResult";
@@ -338,19 +339,23 @@ function createHarness() {
         readonly contextWindow?: number;
       } = {}
     ): Promise<HeldSession> {
-      const child = new HeldSession();
-      children.set(callId, child);
+      let child!: HeldSession;
       jobs.spawn(options.session ?? sessionId, {
         callId,
         lastHandle: 0,
-        start: (onChange) =>
-          SubagentWorker.of(
+        start: (onChange, send) => {
+          const notify = new Notify(send, onChange);
+          child = new HeldSession(notify);
+          children.set(callId, child);
+          return SubagentWorker.of(
             `task ${callId}\nwith details`,
             startSubagent(callId, withWindow(parent, options.contextWindow), {
               createSession: async () => child,
               onChange,
+              notify,
             })
-          ),
+          );
+        },
       });
       await until(() => child.promptCalls === 1, `job ${callId} to start`);
       return child;
@@ -1060,12 +1065,12 @@ describe("result message", () => {
   });
 });
 
-describe("context notice", () => {
+describe("subagent messages", () => {
   test("wakes an idle session once, and the job stays a running job", async () => {
     const harness = await started();
     const child = await harness.spawn("call-1", { contextWindow: 100_000 });
 
-    child.fill(45_000);
+    await child.notify("Ready for review");
     await until(() => harness.sent.length === 1, "the notice");
     await harness.settle();
     await until(() => !harness.jobs.hasPending("s1"), "the notice to land");

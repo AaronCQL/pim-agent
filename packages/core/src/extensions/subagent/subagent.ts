@@ -25,6 +25,7 @@ import { PlainPainter } from "../../view/PlainPainter";
 import type { Jobs } from "../../jobs/Jobs";
 import { Sleep } from "../../jobs/Sleep";
 import { CoreExtensions } from "../CoreExtensions";
+import { Notify } from "./Notify";
 import { ChildJobs } from "./ChildJobs";
 import { formatTopLine } from "./render";
 
@@ -114,6 +115,7 @@ export type SubagentSessionSpec = {
   readonly callId?: string;
   /** The parent's registry: the child's bash detaches into it. Omit for synchronous bash. */
   readonly jobs?: Jobs;
+  readonly notify?: Notify;
 };
 
 export type CreateSubagentSession = (
@@ -134,20 +136,23 @@ export type SubagentRun = SubagentSessionSpec & {
 /** A child started without awaiting it. `result` rejects like `runSubagent`. */
 export type SubagentChild = {
   readonly capture: SubagentEventCapture;
+  readonly waitingForReply: () => boolean;
   readonly result: Promise<AgentToolResult<SubagentDetails>>;
   readonly steer: (message: string) => Promise<void>;
   /** Aborts the child and resolves once `result` has settled. */
   readonly stop: () => Promise<void>;
 };
 
-/** The parent's tools, less the ones a child can't have, plus `sleep`, which the child's own model switches on. */
+/** The parent's tools, less the ones a child can't have, plus `notify` for jobs and `sleep` for eligible models. */
 export function childToolNames(
-  activeToolNames: readonly string[]
+  activeToolNames: readonly string[],
+  notify?: Notify
 ): readonly string[] {
   return [
     ...new Set([
       ...activeToolNames.filter((name) => name !== SUBAGENT_TOOL_NAME),
       Sleep.TOOL,
+      ...(notify ? [Notify.TOOL] : []),
     ]),
   ];
 }
@@ -156,20 +161,24 @@ export function childToolNames(
 // Leaving out `subagent` is the recursion ban: a child cannot call a tool it never registered.
 export function childLoaderOptions(
   cwd: string,
-  jobs?: Jobs
+  jobs?: Jobs,
+  notify?: Notify
 ): {
   readonly cwd: string;
   readonly agentDir: string;
   readonly extensionFactories: InlineExtension[];
 } {
-  return {
-    cwd,
-    agentDir: getAgentDir(),
-    extensionFactories: CoreExtensions.gated(
-      undefined,
-      jobs === undefined ? {} : { jobs }
-    ).filter(({ name }) => name !== SUBAGENT_EXTENSION),
-  };
+  const extensionFactories = CoreExtensions.gated(
+    undefined,
+    jobs === undefined ? {} : { jobs }
+  ).filter(({ name }) => name !== SUBAGENT_EXTENSION);
+  if (notify) {
+    extensionFactories.push({
+      name: Notify.TOOL,
+      factory: (pi) => notify.register(pi),
+    });
+  }
+  return { cwd, agentDir: getAgentDir(), extensionFactories };
 }
 
 export function subagentParent(
@@ -189,7 +198,7 @@ async function createSdkSubagentSession(
 ): Promise<SubagentSession> {
   const eventBus = createEventBus();
   const loader = new DefaultResourceLoader({
-    ...childLoaderOptions(parent.cwd, spec.jobs),
+    ...childLoaderOptions(parent.cwd, spec.jobs, spec.notify),
     eventBus,
   });
   await loader.reload();
@@ -202,7 +211,7 @@ async function createSdkSubagentSession(
     sessionManager: await childSessionManager(parent, spec.callId),
     resourceLoader: loader,
     tools: spec.activeToolNames
-      ? [...childToolNames(spec.activeToolNames)]
+      ? [...childToolNames(spec.activeToolNames, spec.notify)]
       : undefined,
   });
 
@@ -299,7 +308,11 @@ export function startSubagent(
   return {
     capture,
     result,
+    waitingForReply: () => run.notify?.waiting ?? false,
     steer: async (message) => {
+      if (run.notify?.reply(message)) {
+        return;
+      }
       const session = await started.promise;
       if (session === undefined) {
         throw new Error("the subagent never started, so it cannot be steered");
@@ -341,6 +354,7 @@ async function drive(
 
   const onAbort = () => {
     abortRequested = true;
+    run.notify?.cancel();
     void ensureAbort();
   };
 
@@ -350,6 +364,7 @@ async function drive(
       thinkingLevel: run.thinkingLevel,
       callId: run.callId,
       ...(run.jobs === undefined ? {} : { jobs: run.jobs }),
+      ...(run.notify === undefined ? {} : { notify: run.notify }),
     });
     started.resolve(session);
     capture.noteSessionId(session.sessionId);

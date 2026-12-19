@@ -17,6 +17,12 @@ Bash and subagents use the same `Jobs` registry. Handles tell the model what it 
 
 A hosted parent's subagent gets the same bash, detaching into the same registry under the child's own session id (its handles count from `B1`). Its results reach the child the way a parent's reach the parent: an idle child gets a turn, a busy one takes them at its next boundary. So a child waits like a parent on its model (see Waiting), and the subagent's run is over only when the child is idle with no job running, no result held, and no turn in flight; its answer is the last turn's. A backup still takes over a turn that errors, a wake turn included. A steer while the child waits starts a turn; otherwise it joins the turn in flight. Stopping the subagent stops its jobs and drops their results. The web can't open a child's bash job from the subagent modal: one watch per client, and the modal is it.
 
+### Messages to the parent
+
+Only background subagents have `notify`. `notify({message})` wakes the parent without ending the job. Use it when the parent can act now, for example to review a commit while tests run. Ordinary assistant text stays in the child log; neither a waiting turn nor a context percentage sends a progress report.
+
+`notify({message, waitForReply: true})` asks a question and pauses the child. Reply with `subagent({action: "steer", id: "S1", message: "…"})`. The next steer answers the waiting call; the child doesn't poll or need another model turn to receive it. Stopping the child cancels the wait. Messages are distinct from the final job result.
+
 ## Ownership and logs
 
 - Before detach the tool owns the process group; aborting the turn stops it. The handoff changes ownership without restarting the command or closing its drains, deadline, or MemoryMax scope. After handoff, aborting the turn does not stop it. Shutdown closes registry admission before stopping jobs, then tears down the surfaces.

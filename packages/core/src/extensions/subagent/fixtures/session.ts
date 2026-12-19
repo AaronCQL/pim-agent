@@ -6,6 +6,8 @@ import type {
   Usage,
 } from "@earendil-works/pi-ai";
 
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { Notify } from "../Notify";
 import type { SubagentParent, SubagentSession } from "../subagent";
 
 type UsageOverrides = Omit<Partial<Usage>, "cost"> & {
@@ -142,10 +144,23 @@ export class HeldSession extends FakeSession {
   private readonly ended = Promise.withResolvers<void>();
   private over = false;
 
-  public constructor() {
+  private notifyTool: ToolDefinition | undefined;
+
+  public constructor(notify?: Notify) {
     super(async () => {
       await this.ended.promise;
     });
+    notify?.register({
+      registerTool: (tool: ToolDefinition) => {
+        this.notifyTool = tool;
+      },
+    } as unknown as ExtensionAPI);
+  }
+
+  public async notify(message: string, waitForReply = false, signal?: AbortSignal): Promise<string> {
+    const result = await this.notifyTool!.execute("tool-id", {message, waitForReply} as never, signal, undefined, {} as never);
+    const first = result.content[0];
+    return first?.type === "text" ? first.text : "";
   }
 
   public finish(text: string, cost = 0): void {

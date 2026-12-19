@@ -1,4 +1,4 @@
-import type { JobNoticeMessage, JobResultMessage } from "./JobMessage";
+import type { JobResultMessage } from "./JobMessage";
 import type { JobKind } from "./JobMessageKinds";
 
 export type JobIdentity = {
@@ -11,6 +11,7 @@ export type JobUsage = {
   readonly cost: number;
   readonly contextTokens?: number | undefined;
   readonly contextWindow?: number | undefined;
+  readonly waitingForReply?: boolean | undefined;
 };
 
 export type StoppedBy = "user" | "agent";
@@ -44,6 +45,4 @@ export type JobWorker<T> = {
     job: JobIdentity,
     end: JobEnd & { readonly outcome: JobOutcome<T> }
   ) => JobResultMessage;
-  /** Returns a new notice, if any, on a change while the job is still running. */
-  readonly notice?: (status: JobStatus) => JobNoticeMessage | undefined;
 };

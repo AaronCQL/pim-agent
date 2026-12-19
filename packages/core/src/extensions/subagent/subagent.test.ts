@@ -10,6 +10,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Notify } from "./Notify";
 import { Jobs } from "../../jobs/Jobs";
 import bashExtension from "../bash/index";
 import readExtension from "../read/index";
@@ -63,13 +64,18 @@ describe("childLoaderOptions", () => {
     expect(names(new Jobs())).toContain("_jobs");
     expect(names(new Jobs())).not.toContain("subagent");
     expect(names()).not.toContain("_jobs");
+    expect(names()).not.toContain("notify");
   });
 
-  test("a hosted child registers sleep whatever its parent's tools, so its own model decides", async () => {
+  test("a hosted child gets notify and sleep even if its parent has neither", async () => {
     const dir = await mkdtemp(join(tmpdir(), "pim-subagent-tools-"));
     try {
+      const notify = new Notify(
+        () => () => {},
+        () => {}
+      );
       const loader = new DefaultResourceLoader({
-        ...childLoaderOptions(dir, new Jobs()),
+        ...childLoaderOptions(dir, new Jobs(), notify),
         agentDir: dir,
       });
       await loader.reload();
@@ -78,11 +84,13 @@ describe("childLoaderOptions", () => {
         agentDir: dir,
         sessionManager: SessionManager.inMemory(dir),
         resourceLoader: loader,
-        tools: [...childToolNames(["read", "bash", "subagent"])],
+        tools: [...childToolNames(["read", "bash", "subagent"], notify)],
       });
       const names = session.getAllTools().map((tool) => tool.name);
+      const active = session.getActiveToolNames();
       session.dispose();
 
+      expect(active).toContain("notify");
       expect(names).toContain("sleep");
       expect(names).not.toContain("subagent");
     } finally {

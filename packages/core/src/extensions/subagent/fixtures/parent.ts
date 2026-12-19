@@ -170,8 +170,8 @@ export async function startParent(options: {
       JobSession.extension(options.jobs, [SubagentReconcile, BashReconcile]),
       subagent({
         jobs: options.jobs,
-        createSession: async (_parent, { callId }) => {
-          const child = new HeldSession();
+        createSession: async (_parent, { callId, notify }) => {
+          const child = new HeldSession(notify);
           children.set(callId ?? "", child);
           return child;
         },

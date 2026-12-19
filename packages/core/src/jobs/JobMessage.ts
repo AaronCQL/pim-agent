@@ -8,11 +8,10 @@ import {
   JobMessageKinds,
   type JobMessageType,
   type JobResultType,
-  type JobNoticeType,
 } from "./JobMessageKinds";
 import type { JobIdentity } from "./JobWorker";
 
-/** What a job sends its parent: notices while it runs, then its result. */
+/** What a job sends its parent: messages while it runs, then its result. */
 export type JobMessage<Type extends JobMessageType = JobMessageType> = {
   readonly customType: Type;
   readonly content: string;
@@ -21,7 +20,9 @@ export type JobMessage<Type extends JobMessageType = JobMessageType> = {
 };
 
 export type JobResultMessage = JobMessage<JobResultType>;
-export type JobNoticeMessage = JobMessage<JobNoticeType>;
+export type JobUpdate = JobMessage<typeof JobMessageKinds.SUBAGENT_NOTICE> & {
+  readonly details: { readonly messageId: string };
+};
 
 export type CustomMessageLike = {
   readonly customType: string;
@@ -37,19 +38,12 @@ export type SessionBranches = Pick<
   "getBranch" | "getEntries"
 >;
 
-function readNotice(message: CustomMessageLike) {
-  const kind = JobMessageKinds.kinds.find(
-    (kind) => kind.customType === message.customType
-  );
-  return kind?.role === "notice" ? kind.read(message.details) : undefined;
-}
-
 function resultDetails(
   message: CustomMessageLike
 ): (Record<string, unknown> & { readonly jobId: string }) | undefined {
   if (
-    !JobMessageKinds.kinds.some(
-      (kind) => kind.role === "result" && kind.customType === message.customType
+    !JobMessageKinds.results.some(
+      (kind) => kind.customType === message.customType
     )
   ) {
     return undefined;
@@ -73,11 +67,7 @@ function resultJobIdOf(entry: SessionEntry): string | undefined {
     return undefined;
   }
   const { toolName, details } = entry.message;
-  if (
-    !JobMessageKinds.kinds.some(
-      (kind) => kind.role === "result" && kind.stopTool === toolName
-    )
-  ) {
+  if (!JobMessageKinds.results.some((kind) => kind.stopTool === toolName)) {
     return undefined;
   }
   const stop = Json.asRecord(details);
@@ -86,16 +76,18 @@ function resultJobIdOf(entry: SessionEntry): string | undefined {
   return typeof result?.["jobId"] === "string" ? result["jobId"] : undefined;
 }
 
-/** Tells a job's notices apart from each other and from its result. */
+/** Tells a job's messages apart from each other and from its result. */
 function keyOf(message: CustomMessageLike): string | undefined {
   const result = resultDetails(message);
   if (result !== undefined) {
     return `${message.customType}:${result.jobId}`;
   }
-  const notice = readNotice(message);
-  return notice === undefined
-    ? undefined
-    : `${message.customType}:${notice.jobId}:${notice.level}`;
+  const details = Json.asRecord(message.details);
+  return message.customType === JobMessageKinds.SUBAGENT_NOTICE &&
+    typeof details?.["jobId"] === "string" &&
+    typeof details["messageId"] === "string"
+    ? `${message.customType}:${details["jobId"]}:${details["messageId"]}`
+    : undefined;
 }
 
 function key(message: JobMessage): string {
@@ -104,27 +96,6 @@ function key(message: JobMessage): string {
     throw new Error(`Unrecognized job message: ${message.customType}`);
   }
   return found;
-}
-
-/** A result covers its job's notices too, and a notice those of lower levels. */
-function covers(entry: SessionEntry, message: JobMessage): boolean {
-  const jobId = message.details.jobId;
-  if (resultJobIdOf(entry) === jobId) {
-    return true;
-  }
-  if (
-    entry.type !== "custom_message" ||
-    entry.customType !== message.customType
-  ) {
-    return false;
-  }
-  const wanted = readNotice(message);
-  const landed = readNotice(entry);
-  return (
-    wanted !== undefined &&
-    landed?.jobId === jobId &&
-    (landed.rank > wanted.rank || landed.level === wanted.level)
-  );
 }
 
 function spawned(entry: SessionEntry, jobId: string): boolean {
@@ -138,10 +109,21 @@ function spawned(entry: SessionEntry, jobId: string): boolean {
 /** Where this message belongs. Check it right before appending, with no await between. */
 function placement(session: SessionBranches, message: JobMessage): Placement {
   const branch = session.getBranch();
-  if (branch.some((entry) => covers(entry, message))) {
+  const jobId = message.details.jobId;
+  const update =
+    message.customType === JobMessageKinds.SUBAGENT_NOTICE
+      ? key(message)
+      : undefined;
+  const landed = branch.some((entry) =>
+    update === undefined
+      ? resultJobIdOf(entry) === jobId
+      : entry.type === "custom_message" &&
+        entry.customType === message.customType &&
+        keyOf(entry) === update
+  );
+  if (landed) {
     return "landed";
   }
-  const jobId = message.details.jobId;
   const away =
     !branch.some((entry) => spawned(entry, jobId)) &&
     session.getEntries().some((entry) => spawned(entry, jobId));

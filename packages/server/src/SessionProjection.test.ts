@@ -294,6 +294,23 @@ test("an oversized turn prefers the first assistant with text to a tool-only ass
   });
 });
 
+test("a handoff appears in the transcript without exposing the private note", async () => {
+  const log = await entriesOf({
+    type: "compaction",
+    details: { type: "handoff" },
+    tokensBefore: 175000,
+    summary: "working notes",
+  });
+  expect(await log.drain()).toEqual([
+    {
+      seq: 1,
+      type: "notice",
+      severity: "info",
+      text: "Context handed off (175000 tokens before).",
+    },
+  ]);
+});
+
 test("an oversized run of notices with no turn boundary cuts at the budget", async () => {
   const p = await entriesOf(
     ...Array.from({ length: MAX_PAGE_EVENTS + 1 }, () => ({
@@ -504,18 +521,11 @@ test("a job's result crosses as its own row, painted like a subagent run and key
   ]);
 });
 
-test("a job's context notice crosses as a subagent row linked to its job, never as a result", async () => {
+test("a child's question crosses as a subagent row linked to its job, never as a result", async () => {
   const notice = SubagentNotice.of(
-    {
-      jobId: "call_job",
-      handle: "j22",
-      contextTokens: 402_000,
-      contextWindow: 1_000_000,
-      turns: 69,
-      cost: 9.8,
-      elapsedMs: 30 * 60_000,
-    },
-    [{ title: "bash zig build test", state: "done" }]
+    { jobId: "call_job", handle: "S22" },
+    "Should I keep the old API?",
+    true
   );
   const p = await entriesOf({ type: "custom_message", ...notice });
 
@@ -525,7 +535,7 @@ test("a job's context notice crosses as a subagent row linked to its job, never 
       type: "subagent_notice",
       messageId: "entry-0",
       jobId: "call_job",
-      handle: "j22",
+      handle: "S22",
       view: subagentNoticeView(notice.details),
     },
   ]);
