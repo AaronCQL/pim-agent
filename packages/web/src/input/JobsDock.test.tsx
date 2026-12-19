@@ -115,6 +115,29 @@ test("a row reads the job's handle, its turns, cost and context, and how long it
   expect(rows(host)[0]!.hasAttribute("title")).toBe(false);
 });
 
+test("long activity truncates without taking the context or age with it", () => {
+  jest.useFakeTimers();
+  setSystemTime(new Date(65_000));
+  const { store } = connected();
+  const label = `running ${"long-tool-name".repeat(30)}`;
+  const live = job("a", {
+    activity: { label, since: 60_000 },
+    contextTokens: 410_000,
+  });
+  feed(store, jobs(live));
+  const host = paint(store);
+  const row = rows(host)[0]!;
+  const stats = `${label} for 5s ⬝ 1 turn ⬝ $0.00`;
+  expect(row.textContent).toBe(`j1:${stats}1m 5s`);
+
+  feed(store, jobs({ ...live, contextWindow: 1_000_000 }));
+  expect(row.querySelector(".truncate")?.textContent).toBe(stats);
+  expect(row.querySelector(".shrink-0 > .text-amber-400")?.textContent).toBe(
+    "41.0%/1.0M"
+  );
+  expect(row.textContent).toBe(`j1:${stats} ⬝ 41.0%/1.0M1m 5s`);
+});
+
 test("a job's context turns amber past 40% and red from 70%", () => {
   jest.useFakeTimers();
   setSystemTime(new Date(5_000));

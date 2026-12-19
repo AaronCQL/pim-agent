@@ -9,6 +9,8 @@ export type JobLineParts = {
   readonly handle: string;
   /** Bash command, or subagent usage. */
   readonly stats: readonly Span[];
+  /** Context when requested separately from the inline stats. */
+  readonly context?: Span;
   /** Since the job started, e.g. `2m 5s`. */
   readonly elapsed: string;
 };
@@ -103,8 +105,7 @@ function background(
     .join("\n");
 }
 
-/** The current activity, turns, cost and context share. */
-function usage(job: Partial<JobUsage>, now = Date.now()): readonly Span[] {
+function stats(job: Partial<JobUsage>, now: number): Span[] {
   const spans: Span[] = [];
   const label = activity(job, now);
   if (label) {
@@ -118,18 +119,34 @@ function usage(job: Partial<JobUsage>, now = Date.now()): readonly Span[] {
   if (job.cost !== undefined) {
     spans.push({ text: `$${job.cost.toFixed(2)}` });
   }
-  spans.push(...context(job));
   return spans;
 }
 
-function parts(job: JobView, now: number): JobLineParts {
-  return {
+/** The current activity, turns, cost and context share. */
+function usage(job: Partial<JobUsage>, now = Date.now()): readonly Span[] {
+  return [...stats(job, now), ...context(job)];
+}
+
+function parts(
+  job: JobView,
+  now: number,
+  contextPlacement: "inline" | "separate" = "inline"
+): JobLineParts {
+  const line = {
     handle: job.handle,
-    stats:
-      job.kind === "bash"
-        ? [{ text: oneLine(job.title), code: true }]
-        : usage(job, now),
     elapsed: Format.formatElapsed(now - job.startedAt),
+  };
+  if (job.kind === "bash") {
+    return { ...line, stats: [{ text: oneLine(job.title), code: true }] };
+  }
+  if (contextPlacement === "inline") {
+    return { ...line, stats: usage(job, now) };
+  }
+  const [fillSpan] = context(job);
+  return {
+    ...line,
+    stats: stats(job, now),
+    ...(fillSpan && { context: fillSpan }),
   };
 }
 

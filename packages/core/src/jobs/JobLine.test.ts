@@ -21,6 +21,15 @@ test("parts are the handle, the usage stats and the elapsed time", () => {
   });
 });
 
+test("separating context moves the same toned span out of inline stats", () => {
+  const live = { ...job, contextTokens: 70_000, contextWindow: 100_000 };
+  const inline = JobLine.parts(live, 0);
+  const separate = JobLine.parts(live, 0, "separate");
+  expect(separate.context).toEqual({ text: "70.0%/100K", tone: "error" });
+  expect(inline.stats).toEqual([...separate.stats, separate.context!]);
+  expect(JobLine.parts(job, 0, "separate")).toEqual(JobLine.parts(job, 0));
+});
+
 test("the activity clock is separate from the job runtime on every surface", () => {
   const live = { ...job, activity: { label: "waiting on B3", since: 120_000 } };
   expect(JobLine.parts(live, 125_000).stats[0]?.text).toBe(

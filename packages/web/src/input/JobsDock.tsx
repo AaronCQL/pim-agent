@@ -79,7 +79,7 @@ function Dock(props: { readonly store: SessionStore }) {
           <For each={jobs()} keyed={(job: JobView) => job.id}>
             {(job) => (
               <JobRow
-                line={JobLine.parts(job(), now())}
+                line={JobLine.parts(job(), now(), "separate")}
                 onOpen={() => {
                   void (job().kind === "subagent"
                     ? props.store.watch(job().id)
@@ -114,7 +114,7 @@ function JobRow(props: {
             <span class="font-bold text-neutral-100">{props.line.handle}</span>
             <span class="pr-1ch text-neutral-400">:</span>
           </span>
-          <span class="min-w-0 flex-1 truncate">
+          <span class="min-w-0 truncate">
             <For each={props.line.stats}>
               {(span, index) => (
                 <>
@@ -126,6 +126,14 @@ function JobRow(props: {
               )}
             </For>
           </span>
+          <Show when={props.line.context}>
+            {(context) => (
+              <span class="shrink-0 whitespace-pre">
+                {props.line.stats.length > 0 ? JobLine.SEPARATOR : ""}
+                <SpanText span={context()} />
+              </span>
+            )}
+          </Show>
         </span>
         <span class="shrink-0 tabular-nums text-neutral-400">
           {props.line.elapsed}
