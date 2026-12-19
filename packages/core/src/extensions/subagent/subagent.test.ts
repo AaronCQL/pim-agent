@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from "bun:test";
 import {
   createAgentSession,
+  createEventBus,
   DefaultResourceLoader,
   SessionManager,
   type ExtensionAPI,
@@ -571,7 +572,9 @@ describe("childSession", () => {
       },
     };
 
-    await childSession(agent as never).steer("/review the parser");
+    await childSession(agent as never, createEventBus()).steer(
+      "/review the parser"
+    );
 
     expect(steered).toMatchObject([
       {

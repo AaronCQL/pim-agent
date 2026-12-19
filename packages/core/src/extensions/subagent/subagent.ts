@@ -9,6 +9,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import {
   createAgentSession,
+  createEventBus,
+  type EventBus,
   DefaultResourceLoader,
   getAgentDir,
   SessionManager,
@@ -185,9 +187,11 @@ async function createSdkSubagentSession(
   parent: SubagentParent,
   spec: SubagentSessionSpec = {}
 ): Promise<SubagentSession> {
-  const loader = new DefaultResourceLoader(
-    childLoaderOptions(parent.cwd, spec.jobs)
-  );
+  const eventBus = createEventBus();
+  const loader = new DefaultResourceLoader({
+    ...childLoaderOptions(parent.cwd, spec.jobs),
+    eventBus,
+  });
   await loader.reload();
 
   const { session } = await createAgentSession({
@@ -202,12 +206,13 @@ async function createSdkSubagentSession(
       : undefined,
   });
 
-  return childSession(session, spec.jobs);
+  return childSession(session, eventBus, spec.jobs);
 }
 
 /** Steering goes straight to the child's agent, so a message that looks like a command or template stays text. */
 export function childSession(
   session: AgentSession,
+  eventBus: EventBus,
   jobs?: Jobs
 ): SubagentSession {
   const childJobs =
@@ -225,6 +230,7 @@ export function childSession(
         content: [{ type: "text", text: message }],
         timestamp: Date.now(),
       });
+      Sleep.notifySteer(eventBus);
     },
     switchModel: async (model, thinkingLevel) => {
       await session.setModel(model);

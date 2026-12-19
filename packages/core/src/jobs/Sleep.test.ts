@@ -6,6 +6,8 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 
+import { createEventBus } from "@earendil-works/pi-coding-agent";
+import { childSession } from "../extensions/subagent/subagent";
 import type { JobWorker } from "./JobWorker";
 import { Jobs } from "./Jobs";
 import { Sleep } from "./Sleep";
@@ -21,7 +23,9 @@ function load(model: unknown = ASTRA) {
   let tool: ToolDefinition | undefined;
   let active = ["read", "bash"];
   const handlers = new Map<string, Handler[]>();
+  const events = createEventBus();
   const pi = {
+    events,
     registerTool: (def: ToolDefinition) => {
       tool = def;
     },
@@ -70,7 +74,14 @@ function load(model: unknown = ASTRA) {
     jobs.spawn(PARENT, { callId: "job-1", lastHandle: 0, start: () => worker });
     return () => done.resolve("done");
   };
-  return { tool: () => tool!, active: () => active, emit, sleep, spawn };
+  return {
+    events,
+    tool: () => tool!,
+    active: () => active,
+    emit,
+    sleep,
+    spawn,
+  };
 }
 
 function textOf(result: AgentToolResult<unknown>): string {
@@ -123,6 +134,22 @@ describe("sleep tool", () => {
     await macrotask();
 
     expect((await sleep(60_000)).details.woken).toBe(true);
+  });
+
+  test("a direct orchestrator steer wakes only its sleeping child", async () => {
+    const child = load();
+    const sibling = load();
+    const abort = new AbortController();
+    const other = sibling.sleep(60_000, abort.signal);
+    const sleeping = child.sleep(60_000, abort.signal);
+    const session = childSession(
+      { sessionId: "child", agent: { steer: () => {} } } as never,
+      child.events
+    );
+    await session.steer("/review the parser");
+    abort.abort();
+    await expect(other).rejects.toThrow("Sleep aborted");
+    expect((await sleeping).details.woken).toBe(true);
   });
 
   test("a steer wakes it; a follow-up does not", async () => {

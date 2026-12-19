@@ -1,4 +1,5 @@
 import type {
+  EventBus,
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
@@ -11,6 +12,7 @@ import type { Jobs } from "./Jobs";
 
 type Model = ExtensionContext["model"];
 
+const STEER = "pim:sleep:steer";
 const TOOL = "sleep";
 const MAX_MS = 12 * 60 * 60 * 1000;
 
@@ -74,10 +76,12 @@ function view({
   };
 }
 
+function notifySteer(events: EventBus): void {
+  events.emit(STEER, undefined);
+}
+
 /** Registers `sleep`, active only while the session's model `suits` it. It wakes early on a job's result or notice, or a steer. */
 function register(pi: ExtensionAPI, jobs: Jobs): void {
-  const sleepers = new Set<() => void>();
-
   const nap = (
     sessionId: string,
     durationMs: number,
@@ -90,7 +94,7 @@ function register(pi: ExtensionAPI, jobs: Jobs): void {
       const end = (): void => {
         clearTimeout(timer);
         unsubscribe();
-        sleepers.delete(wake);
+        offSteer();
         signal?.removeEventListener("abort", aborted);
       };
       const wake = (): void => {
@@ -110,7 +114,7 @@ function register(pi: ExtensionAPI, jobs: Jobs): void {
           wake();
         }
       });
-      sleepers.add(wake);
+      const offSteer = pi.events.on(STEER, wake);
       signal?.addEventListener("abort", aborted, { once: true });
     });
   };
@@ -168,14 +172,10 @@ function register(pi: ExtensionAPI, jobs: Jobs): void {
   pi.on("input", (event) => {
     if (event.streamingBehavior === "steer") {
       // The steer reaches pi's queue only after every input handler returns.
-      setTimeout(() => {
-        for (const wake of sleepers) {
-          wake();
-        }
-      }, 0);
+      setTimeout(() => notifySteer(pi.events), 0);
     }
     return { action: "continue" };
   });
 }
 
-export const Sleep = { TOOL, suits, hint, register };
+export const Sleep = { TOOL, suits, hint, notifySteer, register };
