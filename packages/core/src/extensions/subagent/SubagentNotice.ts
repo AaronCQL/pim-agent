@@ -44,7 +44,7 @@ function of(
 
 function line(details: SubagentNoticeDetails): string {
   if ("message" in details) {
-    return `${details.waitForReply ? "Question" : "Update"}: ${JobLine.oneLine(details.message)}`;
+    return `Message: "${JobLine.oneLine(details.message)}"`;
   }
   return `context at ${Math.floor(JobLine.share(details)! * 100)}%`;
 }

@@ -89,11 +89,11 @@ describe("SubagentNotice", () => {
   test("shows explicit updates, questions, and old context notices", () => {
     expect(SubagentNotice.detailsOf(notice)).toEqual(notice.details);
     expect(SubagentNotice.line(notice.details)).toBe(
-      "Update: Ready for testing"
+      'Message: "Ready for testing"'
     );
     expect(
       SubagentNotice.line(SubagentNotice.of(job, "Proceed?", true).details)
-    ).toBe("Question: Proceed?");
+    ).toBe('Message: "Proceed?"');
     const legacy = {
       ...notice,
       details: { ...job, contextTokens: 402, contextWindow: 1000 },
