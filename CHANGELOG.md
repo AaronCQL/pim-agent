@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.21.0
+
+### Features
+
+- Background bash: commands still running after 30 seconds continue as background jobs, and `background: true` detaches at once. The result arrives later and wakes the agent. In interactive sessions, commands now have a four-hour default deadline instead of 30 seconds (1285be0, a66d789, 1b6df44, 7df707a)
+- Web: open a background bash job to watch its output live (1a92bae)
+- Subagents can run background bash too. A subagent finishes only when its jobs are done, and its result keeps every closing message, not just the last (461be46, f636db2)
+- Automatic handoff: at 70% context usage, the agent writes a handoff note and continues with a fresh context. Change the percentage or turn it off, globally or per model, in the web model picker or with `autoHandoff` in `~/.pim/settings.json` (2d43743)
+- Background subagents can message their parent with `notify`, or ask a question and wait up to five minutes for a reply. This replaces the 40% and 70% context usage alerts (2d43743, 829d05f, 502cdc6)
+- Show what each subagent is doing now, including its running background commands. The agent can no longer stop a subagent with running commands unless it passes `force: true`; stopping one yourself is unchanged (9075740, 3d5ec26)
+- GPT-6.3 Astra waits for background jobs with a `sleep` tool, instead of stalling until the provider drops the connection (3c6e24a, d3ea52c, ef296d4)
+- Highlight Kova in the browser and the terminal (974b73e)
+
+### Bug Fixes
+
+- Request the one-hour prompt cache for the whole session on supported models. Switching to it when a job started re-wrote the entire context at the one-hour price (3bf10e5)
+- Handoff summaries that hang are released after five minutes, and stopping a subagent just as its run starts now takes effect (829d05f)
+- Markdown: brackets with no URL after them stay text instead of becoming a link (4b2a068)
+
+### Improvements
+
+- Tell agents to wait for a background job by ending their turn, instead of sleeping or polling `status` (1f0677f, f0857df)
+- Manage bash and subagent jobs in one shared registry (1530877)
+- Update Pi to 1.11.0, which adds GPT-6.3 Astra and renders long transcripts faster (560679e, 8da10f1, b62148d)
+
 ## v0.20.0
 
 ### Features
