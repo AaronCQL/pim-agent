@@ -8,7 +8,7 @@ import type {
 export const STREAM_HEAD_BYTES = 8192;
 export const STREAM_TAIL_BYTES = 8192;
 export const WAIT_MS = 30_000;
-export const JOB_TIMEOUT_MS = 30 * 60_000;
+export const JOB_TIMEOUT_MS = 4 * 60 * 60_000;
 export const KILL_GRACE_MS = 2000;
 export const DRAIN_GRACE_MS = 1000;
 
@@ -24,7 +24,7 @@ function parameters(async: boolean) {
         minimum: 1,
         maximum: 2 ** 31 - 1,
         description: async
-          ? "Kill deadline in milliseconds over the command's entire life, including after detach. Default: 30 min (30 s for sleep-led commands)."
+          ? "Kill deadline in milliseconds over the command's entire life, including after detach. Default: 4 hours."
           : "Kill deadline in milliseconds. Default: 30 s. Raise for long-running commands.",
       })
     ),

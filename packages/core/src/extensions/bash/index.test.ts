@@ -242,10 +242,10 @@ test.each([
     command: "  sleep 60; echo hi",
     host: true,
     wait: WAIT_MS,
-    deadline: WAIT_MS,
+    deadline: JOB_TIMEOUT_MS,
   },
   {
-    label: "sleep not promoted",
+    label: "sleep with explicit timeout",
     command: "sleep 60; echo hi",
     host: true,
     wait: WAIT_MS,
@@ -257,7 +257,7 @@ test.each([
     command: "sleep 60",
     host: true,
     wait: 0,
-    deadline: WAIT_MS,
+    deadline: JOB_TIMEOUT_MS,
     background: true,
   },
 ])(
@@ -315,7 +315,7 @@ test.each([
       await spawned.promise;
       await new Promise<void>((resolve) => nextTurn(resolve));
       advance(wait);
-      if (wait < deadline && !explicitTimeout) {
+      if (wait < deadline) {
         expect(await final).toMatchObject({
           details: { action: "spawn", handle: "B1" },
         });

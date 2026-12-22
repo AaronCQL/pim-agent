@@ -6,8 +6,7 @@ Bash and subagents use the same `Jobs` registry. Handles tell the model what it 
 
 | Call | Foreground wait | Default kill deadline |
 | --- | --- | --- |
-| Hosted (interactive TUI, web, Telegram), and their subagents | Up to 30 s | 30 min |
-| Hosted, first word `sleep` | Until exit or deadline; never auto-detaches | 30 s |
+| Hosted (interactive TUI, web, Telegram), and their subagents | Up to 30 s | 4 hours |
 | Hosted, `background: true` | Detach as soon as the group is ready | As above |
 | Unhosted (print, JSON, RPC, and their subagents) | Until exit or deadline; no `background` parameter | 30 s |
 

@@ -39,7 +39,7 @@ export default function (pi: ExtensionAPI, jobs?: Jobs): void {
       (jobs === undefined
         ? ""
         : " Commands still running at 30 s detach as bash jobs (B1, B2, …); background: true detaches immediately. " +
-          "Commands led by sleep never auto-detach. With 8 running bash jobs, further commands stay in the foreground. " +
+          "With 8 running bash jobs, further commands stay in the foreground. " +
           "A detached call returns a handle immediately and its result later, without an image. " +
           "A detached command overlaps later calls in the same checkout. Memory limits are per command, not shared. " +
           "Do not make dependent edits or rerun the command before its bash_result arrives."),
@@ -53,9 +53,7 @@ export default function (pi: ExtensionAPI, jobs?: Jobs): void {
         timeoutMs: requestedTimeoutMs,
         background,
       } = params as BashInput;
-      const sleepLed = /^\s*sleep(?=$|[\s;&|<>])/u.test(command);
-      const timeoutMs =
-        requestedTimeoutMs ?? (jobs && !sleepLed ? JOB_TIMEOUT_MS : WAIT_MS);
+      const timeoutMs = requestedTimeoutMs ?? (jobs ? JOB_TIMEOUT_MS : WAIT_MS);
 
       if (signal?.aborted) {
         throw new Error("Command aborted before execution.");
@@ -64,7 +62,7 @@ export default function (pi: ExtensionAPI, jobs?: Jobs): void {
       const run = await startBashCommand(command, timeoutMs, ctx.cwd, signal);
       const result = await run.foreground(
         signal,
-        !jobs || (sleepLed && !background)
+        !jobs
           ? undefined
           : {
               waitMs: background ? 0 : WAIT_MS,
