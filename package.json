@@ -4,6 +4,7 @@
   "description": "A batteries-included distro of Pi, accessible in your terminal, browser and Telegram.",
   "license": "MIT",
   "type": "module",
+  "packageManager": "bun@1.4.5",
   "keywords": [
     "agent"
   ],
