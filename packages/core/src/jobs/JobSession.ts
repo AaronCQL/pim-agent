@@ -53,9 +53,7 @@ function extension(
 ): ExtensionFactory {
   return (pi) => {
     pi.on("before_provider_request", (event, ctx) =>
-      ctx.model !== undefined &&
-      LongCache.supports(ctx.model) &&
-      jobs.hasRunning(ctx.sessionManager.getSessionId())
+      ctx.model !== undefined && LongCache.supports(ctx.model)
         ? LongCache.extend(event.payload)
         : undefined
     );

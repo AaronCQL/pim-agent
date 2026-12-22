@@ -501,7 +501,7 @@ describe("subagent tool, in the background", () => {
   });
 });
 
-describe("subagent prompt cache", () => {
+describe("prompt cache", () => {
   const payload = {
     system: [
       { type: "text", text: "sys", cache_control: { type: "ephemeral" } },
@@ -537,22 +537,21 @@ describe("subagent prompt cache", () => {
     ],
   };
 
-  test("holds the cache for an hour only while the session has jobs running", async () => {
+  test("keeps the hour-long cache before, during and after a job", async () => {
     const { ctx, emit, spawn, delivered } = withJobs();
     Object.assign(ctx, { model: { api: "anthropic-messages" } });
     const request = () => emit("before_provider_request", { payload });
 
-    expect(await request()).toBeUndefined();
+    expect(await request()).toEqual(extended);
     const session = await spawn("call-1");
     expect(await request()).toEqual(extended);
     session.finish("done");
     await until(() => delivered.length === 1, "the result");
-    expect(await request()).toBeUndefined();
+    expect(await request()).toEqual(extended);
   });
 
-  test("bash jobs extend the shared cache but do not surface in subagent actions", async () => {
-    const { call, ctx, emit, jobs } = withJobs();
-    Object.assign(ctx, { model: { api: "anthropic-messages" } });
+  test("bash jobs do not surface in subagent actions", async () => {
+    const { call, jobs } = withJobs();
     const settled = Promise.withResolvers<void>();
     jobs.spawn(PARENT, {
       callId: "other",
@@ -572,9 +571,6 @@ describe("subagent prompt cache", () => {
       }),
     });
 
-    expect(await emit("before_provider_request", { payload })).toEqual(
-      extended
-    );
     expect(textOf(await call("status", { action: "status" }))).toBe(
       "No subagent jobs are running."
     );
@@ -598,9 +594,8 @@ describe("subagent prompt cache", () => {
       compat: { supportsLongCacheRetention: false },
     },
   ])("leaves a model without hour-long caching alone: %j", async (model) => {
-    const { ctx, emit, spawn } = withJobs();
+    const { ctx, emit } = withJobs();
     Object.assign(ctx, { model });
-    await spawn("call-1");
     expect(await emit("before_provider_request", { payload })).toBeUndefined();
   });
 });

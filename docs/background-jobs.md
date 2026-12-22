@@ -43,7 +43,7 @@ So `sleep(duration_ms)` (1 ms to 12 h) is active only for a run on a model `Slee
 
 ## Results and surfaces
 
-`bash_result` carries the state (done, failed, stopped, timed out, or interrupted), exit status or signal when known, bounded output, and log paths. Like a subagent result, it lands on the spawn's branch at a turn boundary or while idle. A normal idle completion wakes the model; a user stop (TUI Escape, web Stop, Telegram cancel) queues the result without a wake. Both job kinds extend prompt-cache retention on supported models while running, since either can wake a session after a long idle interval.
+`bash_result` carries the state (done, failed, stopped, timed out, or interrupted), exit status or signal when known, bounded output, and log paths. Like a subagent result, it lands on the spawn's branch at a turn boundary or while idle. A normal idle completion wakes the model; a user stop (TUI Escape, web Stop, Telegram cancel) queues the result without a wake. Sessions that can run jobs request one-hour prompt-cache retention on supported models for every request, since a job can wake a session after a long idle interval. Retention never changes mid-session: a one-hour request can't reuse a five-minute entry, so switching when a job starts would re-write the whole context.
 
 If a local owner is gone, reconciliation records an interrupted result pointing at the logs. This is not proof the command died; recovery never signals an old PGID. A fork keeps copied transcript entries but does not claim the source session's in-flight jobs.
 
