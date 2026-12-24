@@ -6,11 +6,12 @@ import {
 
 import { Attachments, type PromptAttachment } from "../attachments/Attachments";
 import { MessageText } from "./MessageText";
+import { ParentMessage } from "./ParentMessage";
 
 /** A skill pi expanded inline into the prompt. */
 export type SkillUse = Pick<ParsedSkillBlock, "name" | "content">;
 
-/** A stored user message as the user typed it, with what pi expanded into it set apart. */
+/** A stored user message as its sender wrote it, with what pi expanded into it set apart. */
 export type UserPrompt = {
   readonly text: string;
   readonly files: readonly PromptAttachment[];
@@ -18,7 +19,7 @@ export type UserPrompt = {
 };
 
 function of(content: UserMessage["content"]): UserPrompt {
-  const raw = MessageText.textOf(content);
+  const raw = ParentMessage.strip(MessageText.textOf(content));
   const block = parseSkillBlock(raw);
   if (block === null) {
     return Attachments.parse(raw);

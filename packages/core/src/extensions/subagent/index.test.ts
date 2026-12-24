@@ -18,6 +18,7 @@ import { JobSession } from "../../jobs/JobSession";
 import { Jobs } from "../../jobs/Jobs";
 import { usePimHome } from "../../shared/fixtures/home";
 import { until } from "../../shared/fixtures/wait";
+import { ParentMessage } from "../../session/ParentMessage";
 import { SubagentLogs } from "../../shared/SubagentLogs";
 import { BashJob } from "../bash/BashJob";
 import { startBashCommand } from "../bash/run";
@@ -484,7 +485,7 @@ describe("subagent tool, in the background", () => {
       jobId: "call-1",
       message: "skip docs",
     });
-    expect(session.steered).toEqual(["skip docs"]);
+    expect(session.steered).toEqual([ParentMessage.of("skip docs")]);
     await jobs.stopAll(PARENT, { by: "user" });
   });
 
@@ -769,7 +770,7 @@ describe("child notify", () => {
       jest.advanceTimersByTime(1);
       expect(jobs.list(PARENT)[0]?.waitingForReply).toBeFalsy();
       await jobs.steer(PARENT, "S1", "Wait for review");
-      expect(session.steered).toEqual(["Wait for review"]);
+      expect(session.steered).toEqual([ParentMessage.of("Wait for review")]);
       expect(await question).toMatch(
         /Unanswered.*not approval.*independent work.*report the blocker.*not poll/
       );
@@ -893,7 +894,7 @@ describe("child notify", () => {
     expect(waiting).toEqual([true, false]);
     off();
     await jobs.steer(PARENT, "S1", "Also check macOS");
-    expect(session.steered).toEqual(["Also check macOS"]);
+    expect(session.steered).toEqual([ParentMessage.of("Also check macOS")]);
     await jobs.stopAll(PARENT, { by: "user" });
   });
 

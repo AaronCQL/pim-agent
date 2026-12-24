@@ -30,6 +30,8 @@ Only background subagents have `notify`. `notify({message})` wakes the parent wi
 
 After five minutes the call returns unanswered. Silence isn't approval: continue only independent work or report the blocker. Don't poll. Ending the wait withdraws any undelivered question; a later steer reaches the child as ordinary input. Messages are distinct from the final job result.
 
+A steer that doesn't answer a waiting call reaches the child under a one-line header (`ParentMessage`): it is from the parent, which can't see the child's text, so an answer goes through `notify`. Without it the child takes the steer for a user's message and answers in text. Clients strip the header. In small tests on Opus 5.6, children busy or waiting on a job answered through `notify` in 0 of 16 runs without a header, 4 of 16 with the rule only in `notify`'s description, 16 of 16 with a longer header, and 4 of 4 with this one; plain instructions drew no `notify`.
+
 ## Ownership and logs
 
 - Before detach the tool owns the process group; aborting the turn stops it. The handoff changes ownership without restarting the command or closing its drains, deadline, or MemoryMax scope. After handoff, aborting the turn does not stop it. Shutdown closes registry admission before stopping jobs, then tears down the surfaces.

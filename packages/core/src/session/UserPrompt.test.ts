@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 
+import { ParentMessage } from "./ParentMessage";
 import { UserPrompt } from "./UserPrompt";
 
 const SKILL =
@@ -9,6 +10,11 @@ const skill = { name: "release", content: "# Release" };
 
 test.each([
   ["plain text is kept", "hello", { text: "hello", files: [] }],
+  [
+    "a parent's steer is shown without its header",
+    ParentMessage.of("How far are you?"),
+    { text: "How far are you?", files: [] },
+  ],
   [
     "a skill alone is its command",
     SKILL,

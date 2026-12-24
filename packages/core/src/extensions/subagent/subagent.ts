@@ -21,6 +21,7 @@ import type { PimExtensionName } from "../../shared/ExtensionToggles";
 import { SubagentLogs } from "../../shared/SubagentLogs";
 import { Tools } from "../../shared/Tools";
 import { MessageText } from "../../session/MessageText";
+import { ParentMessage } from "../../session/ParentMessage";
 import { PlainPainter } from "../../view/PlainPainter";
 import { OutputBudget } from "../../shared/OutputBudget";
 import { JobLine } from "../../jobs/JobLine";
@@ -328,7 +329,9 @@ export function startSubagent(
       if (session === undefined) {
         throw new Error("the subagent never started, so it cannot be steered");
       }
-      await session.steer(message);
+      await session.steer(
+        run.notify === undefined ? message : ParentMessage.of(message)
+      );
     },
     stop: async () => {
       stopper.abort();
