@@ -1,6 +1,7 @@
 const SUBAGENT_RESULT = "subagent_result";
 const BASH_RESULT = "bash_result";
 const SUBAGENT_NOTICE = "subagent_notice";
+const BASH_NOTICE = "bash_notice";
 
 type ResultKind = {
   readonly customType: string;
@@ -25,11 +26,18 @@ const results = [
 
 export type JobKind = (typeof results)[number]["kind"];
 export type JobResultType = (typeof results)[number]["customType"];
-export type JobMessageType = JobResultType | typeof SUBAGENT_NOTICE;
+export type JobUpdateType = typeof SUBAGENT_NOTICE | typeof BASH_NOTICE;
+export type JobMessageType = JobResultType | JobUpdateType;
+
+function isUpdate(customType: string): customType is JobUpdateType {
+  return customType === SUBAGENT_NOTICE || customType === BASH_NOTICE;
+}
 
 export const JobMessageKinds = {
   results: results as readonly ResultKind[],
   SUBAGENT_RESULT,
   BASH_RESULT,
   SUBAGENT_NOTICE,
+  BASH_NOTICE,
+  isUpdate,
 } as const;

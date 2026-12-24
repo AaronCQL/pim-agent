@@ -6,6 +6,7 @@ import { Painting } from "../../view/Painting";
 import type { Span, Tone, ToolView } from "../../view/ViewBlock";
 import type {
   BashJobState,
+  BashNoticeDetails,
   BashResultDetails,
   BashSpawnDetails,
 } from "./BashJob";
@@ -66,6 +67,21 @@ function spawnedView(handle: string, command: string): ToolView {
       { text: handle },
       { text: "started", tone: "muted" },
       { text: command, code: true },
+    ]),
+  };
+}
+
+/** A `bash_notice` message: the command has been running for long. */
+export function bashNoticeView(details: BashNoticeDetails): ToolView {
+  return {
+    label: "Bash",
+    labelTone: "warning",
+    icon: "terminal",
+    title: JobLine.row([
+      { text: details.handle },
+      { text: "still running", tone: "warning" },
+      { text: Format.formatElapsed(details.runningMs), tone: "muted" },
+      { text: details.command, code: true },
     ]),
   };
 }

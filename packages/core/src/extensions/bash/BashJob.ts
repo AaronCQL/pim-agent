@@ -1,15 +1,23 @@
-import type { JobResultMessage } from "../../jobs/JobMessage";
+import { JobLine } from "../../jobs/JobLine";
+import type { JobResultMessage, JobUpdate } from "../../jobs/JobMessage";
 import { JobMessageKinds } from "../../jobs/JobMessageKinds";
+import type { SendJobUpdate } from "../../jobs/Jobs";
 import type { JobIdentity, JobWorker } from "../../jobs/JobWorker";
 import { Errors } from "../../shared/Errors";
+import { Format } from "../../shared/Format";
 import { Json } from "../../shared/Json";
 import type { ProcOwner } from "../../shared/Proc";
 import { detailsOf, formatResult } from "./format";
 import type { RunningBash } from "./run";
-import type { BashCommandResult, BashDetails } from "./schema";
+import {
+  type BashCommandResult,
+  type BashDetails,
+  LONG_RUN_MS,
+} from "./schema";
 
 const KIND = "bash";
 const LIMIT = 8;
+const NOTICE_COMMAND_CHARS = 200;
 
 type Logs = {
   readonly stdoutPath: string | null;
@@ -29,6 +37,10 @@ export type BashResultDetails = Identity & {
   readonly durationMs?: number;
   /** The body a foreground call shows; `content` adds the model's header and log paths. */
   readonly output?: string;
+};
+export type BashNoticeDetails = Identity & {
+  readonly messageId: string;
+  readonly runningMs: number;
 };
 export type BashJobState =
   | "done"
@@ -93,17 +105,64 @@ function interrupted(job: BashSpawnDetails): JobResultMessage {
   );
 }
 
+function notice(job: Identity, run: RunningBash): JobUpdate {
+  const runningMs = Date.now() - run.startedAt;
+  const output = run.preview();
+  return {
+    customType: JobMessageKinds.BASH_NOTICE,
+    content: [
+      `[bash job ${job.handle} still running after ${Format.formatElapsed(runningMs)}]`,
+      `Command: ${JobLine.oneLine(job.command).slice(0, NOTICE_COMMAND_CHARS).toWellFormed()}`,
+      ...logLines(run),
+      ...(output.length === 0
+        ? ["No output so far."]
+        : ["Latest output:", ...output]),
+      `If this is expected, keep waiting as before: the result still arrives on its own. If it is stuck, for example on a password or other input nobody will give, stop it with \`kill -- -${run.pgid}\` and carry on without it. This is the only reminder.`,
+    ].join("\n"),
+    display: true,
+    details: {
+      jobId: job.jobId,
+      handle: job.handle,
+      command: job.command,
+      messageId: crypto.randomUUID(),
+      runningMs,
+    },
+  };
+}
+
+/** Tells the job's owner once if it runs long. Returns the cancel, which also withdraws an undelivered notice. */
+function watchLongRun(
+  command: string,
+  run: RunningBash,
+  send: SendJobUpdate
+): () => void {
+  let withdraw: (() => void) | undefined;
+  const timer = setTimeout(() => {
+    withdraw = send((job) => notice({ ...job, command }, run));
+  }, LONG_RUN_MS);
+  return () => {
+    clearTimeout(timer);
+    withdraw?.();
+  };
+}
+
 function of(
   command: string,
   run: RunningBash,
-  timeoutMs: number
+  timeoutMs: number,
+  send: SendJobUpdate
 ): JobWorker<BashCommandResult> {
+  const cancelNotice = watchLongRun(command, run, send);
+  void run.settled.then(cancelNotice, cancelNotice);
   return {
     kind: KIND,
     title: command,
     startedAt: run.startedAt,
     settled: run.settled,
-    stop: run.stop,
+    stop: () => {
+      cancelNotice();
+      run.stop();
+    },
     detail: ({ handle }) =>
       [
         `Bash job ${handle}: ${command}`,
@@ -171,6 +230,21 @@ function resultDetails(message: {
     : undefined;
 }
 
+function noticeDetails(message: {
+  readonly customType: string;
+  readonly details?: unknown;
+}): BashNoticeDetails | undefined {
+  const details = Json.asRecord(message.details);
+  return message.customType === JobMessageKinds.BASH_NOTICE &&
+    typeof details?.["jobId"] === "string" &&
+    typeof details["handle"] === "string" &&
+    typeof details["command"] === "string" &&
+    typeof details["messageId"] === "string" &&
+    typeof details["runningMs"] === "number"
+    ? (details as BashNoticeDetails)
+    : undefined;
+}
+
 function isError(state: BashJobState): boolean {
   return state !== "done" && state !== "stopped";
 }
@@ -183,5 +257,6 @@ export const BashJob = {
   interrupted,
   of,
   resultDetails,
+  noticeDetails,
   isError,
 } as const;

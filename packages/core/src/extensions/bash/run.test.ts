@@ -157,6 +157,42 @@ describe("runBashCommand (integration)", () => {
     expect(r.stdout.text.trim()).toBe("clean");
   });
 
+  test("a credential prompt fails at once, even when the login profile names an askpass program", async () => {
+    using server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response("", {
+          status: 401,
+          headers: { "WWW-Authenticate": 'Basic realm="test"' },
+        }),
+    });
+    const dir = await mkdtemp(join(tmpdir(), "pim-askpass-"));
+    const askpass = join(dir, "askpass");
+    const asked = join(dir, "asked");
+    await writeFile(askpass, `#!/bin/sh\ntouch ${shellQuote(asked)}\necho x\n`);
+    await chmod(askpass, 0o755);
+    try {
+      const r = await runBashCommand(
+        [
+          'echo "$GIT_TERMINAL_PROMPT|$GIT_ASKPASS|$SSH_ASKPASS_REQUIRE"',
+          `export SSH_ASKPASS=${shellQuote(askpass)} DISPLAY=:0`,
+          "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1",
+          `git ls-remote http://127.0.0.1:${server.port}/x.git`,
+        ].join("\n"),
+        15_000,
+        undefined,
+        dir
+      );
+      expect(r.stdout.text).toBe("0||never\n");
+      expect(r.stderr.text).toContain("terminal prompts disabled");
+      expect(r.exitCode).toBe(128);
+      expect(await Bun.file(asked).exists()).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("dollar signs reach bash untouched", async () => {
     const r = await runBashCommand(
       "printf '%s' '$$ $HOME'",
@@ -524,7 +560,7 @@ describe("runBashCommand (integration)", () => {
 
       const result = await job.settled;
       expect(result.stdout).toMatchObject({ path: null, lost: "unavailable" });
-      const message = BashJob.of(command, job, 30_000).result(
+      const message = BashJob.of(command, job, 30_000, () => () => {}).result(
         { handle: "B1", jobId: "call" },
         { stop: undefined, stillRunning: [], outcome: { ok: true, result } }
       );
@@ -569,7 +605,7 @@ describe("runBashCommand (integration)", () => {
       const result = await job.settled;
       expect(result.stdout).toMatchObject({ truncated: true, path: null });
       expect(result.stderr.path).toBe(job.stderrPath);
-      const message = BashJob.of(command, job, 30_000).result(
+      const message = BashJob.of(command, job, 30_000, () => () => {}).result(
         { handle: "B1", jobId: "call" },
         { stop: undefined, stillRunning: [], outcome: { ok: true, result } }
       );

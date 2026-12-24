@@ -21,6 +21,14 @@ export type ProcResult = {
   readonly timedOut: boolean;
 };
 
+/** Fail instead of waiting on a credential prompt nobody can answer. Git takes an empty `GIT_ASKPASS` over `core.askPass` and `SSH_ASKPASS`. */
+const NO_PROMPT_ENV: NonNullable<ProcOptions["env"]> = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "",
+  SSH_ASKPASS: undefined,
+  SSH_ASKPASS_REQUIRE: "never",
+};
+
 async function run(
   cmd: ReadonlyArray<string>,
   options: ProcOptions = {}
@@ -79,4 +87,4 @@ function isLocal(owner: ProcOwner): boolean {
   return owner.hostname === HOST;
 }
 
-export const Proc = { run, isAlive, self, isSelf, isLocal };
+export const Proc = { NO_PROMPT_ENV, run, isAlive, self, isSelf, isLocal };

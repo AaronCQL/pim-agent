@@ -1099,6 +1099,32 @@ describe("subagent messages", () => {
     ).toEqual(["subagent_notice", "subagent_result"]);
   });
 
+  test("a long-running command's notice renders as a bash row", async () => {
+    const harness = await started();
+    const component = harness.renderer("bash_notice")?.(
+      {
+        role: "custom",
+        customType: "bash_notice",
+        content: "",
+        display: true,
+        timestamp: 0,
+        details: {
+          jobId: "call-1",
+          handle: "B2",
+          command: "make test",
+          messageId: "m",
+          runningMs: 30 * 60_000,
+        },
+      },
+      { expanded: true, outputPad: 1 } as never,
+      theme
+    );
+
+    expect(plain(component?.render(WIDTH))[0]).toContain(
+      "Bash: B2 ⬝ still running ⬝ 30m"
+    );
+  });
+
   test("renders as a subagent row, its share amber", async () => {
     const harness = await started();
     const colors: string[] = [];

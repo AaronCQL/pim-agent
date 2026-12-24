@@ -9,6 +9,8 @@ export const STREAM_HEAD_BYTES = 8192;
 export const STREAM_TAIL_BYTES = 8192;
 export const WAIT_MS = 30_000;
 export const JOB_TIMEOUT_MS = 4 * 60 * 60_000;
+/** How long a detached command runs before its owner is told once that it is still running. */
+export const LONG_RUN_MS = 30 * 60_000;
 export const KILL_GRACE_MS = 2000;
 export const DRAIN_GRACE_MS = 1000;
 

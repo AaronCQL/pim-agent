@@ -123,6 +123,18 @@ function append(
         bashJob: event.jobId,
       });
       break;
+    case "bash_notice":
+      rows.push({
+        kind: "tool",
+        id: event.messageId,
+        name: "bash",
+        view: event.view,
+        isError: false,
+        isPartial: false,
+        handle: event.handle,
+        bashJob: event.jobId,
+      });
+      break;
     case "subagent_result":
       upsertTool(rows, toolIndex, {
         kind: "tool",

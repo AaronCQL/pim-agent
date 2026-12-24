@@ -76,12 +76,8 @@ const COMMIT_TIMEOUT_MS = 120_000;
 
 const ERROR_LIMIT = 400;
 
-/** Fail instead of waiting on a credential prompt nobody can answer. */
 const NETWORK_ENV: Readonly<Record<string, string | undefined>> = {
-  GIT_TERMINAL_PROMPT: "0",
-  GIT_ASKPASS: undefined,
-  SSH_ASKPASS: undefined,
-  SSH_ASKPASS_REQUIRE: "never",
+  ...Proc.NO_PROMPT_ENV,
   GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? "ssh -o BatchMode=yes",
 };
 

@@ -81,7 +81,8 @@ export default function (pi: ExtensionAPI, jobs?: Jobs): void {
                     session.getEntries(),
                     BashJob.KIND
                   ),
-                  start: () => BashJob.of(command, run, timeoutMs),
+                  start: (_onChange, send) =>
+                    BashJob.of(command, run, timeoutMs, send),
                 });
                 const details: BashSpawnDetails = {
                   action: "spawn",

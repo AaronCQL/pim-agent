@@ -2,12 +2,15 @@ import type {
   AgentSession,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 
 import type { JobMessage } from "../../jobs/JobMessage";
 import { Jobs } from "../../jobs/Jobs";
 import type { JobWorker } from "../../jobs/JobWorker";
 import { until } from "../../shared/fixtures/wait";
+import { BashJob } from "../bash/BashJob";
+import type { RunningBash } from "../bash/run";
+import { type BashCommandResult, LONG_RUN_MS } from "../bash/schema";
 import { ChildJobs } from "./ChildJobs";
 
 const CHILD = "child-session";
@@ -165,4 +168,139 @@ test("close stops what is still running and drops its result", async () => {
   expect(jobs.hasRunning(CHILD)).toBe(false);
   expect(jobs.hasPending(CHILD)).toBe(false);
   expect(child.turns).toEqual([]);
+});
+
+const STREAM = {
+  text: "",
+  totalBytes: 0,
+  truncated: false,
+  path: null,
+  nextStart: null,
+};
+
+/** A real bash worker over a command that ends when told to, or when stopped. */
+function spawnBash(jobs: Jobs): () => void {
+  const done = Promise.withResolvers<BashCommandResult>();
+  const end = (aborted: boolean) => () => {
+    done.resolve({
+      exitCode: aborted ? null : 0,
+      signal: null,
+      stdout: STREAM,
+      stderr: STREAM,
+      stdoutSniffed: null,
+      stdoutImage: null,
+      timedOut: false,
+      aborted,
+      memoryLimitHit: null,
+      durationMs: 1,
+    });
+  };
+  const run: RunningBash = {
+    pgid: 4321,
+    startedAt: Date.now(),
+    stdoutPath: null,
+    stderrPath: null,
+    preview: () => ["compiling"],
+    settled: done.promise,
+    stop: end(true),
+  };
+  jobs.spawn(CHILD, {
+    callId: "build",
+    lastHandle: 0,
+    start: (_onChange, send) => BashJob.of("make", run, 60_000, send),
+  });
+  return end(false);
+}
+
+function customTypes(child: Child): readonly string[] {
+  return child.entries.flatMap((entry) =>
+    entry.type === "custom_message" ? [entry.customType] : []
+  );
+}
+
+test("a long-running command wakes the child once, and its result still arrives", async () => {
+  const { jobs, child, childJobs } = setUp();
+  jest.useFakeTimers();
+  let finish: () => void;
+  let settling: Promise<boolean>;
+  try {
+    finish = spawnBash(jobs);
+    settling = childJobs.settle(new AbortController().signal);
+    jest.advanceTimersByTime(LONG_RUN_MS - 1);
+    expect(child.turns).toEqual([]);
+    jest.advanceTimersByTime(1);
+    expect(child.turns).toHaveLength(1);
+    expect(child.turns[0]).toContain("bash job B1 still running");
+    expect(child.turns[0]).toContain("compiling");
+    expect(child.turns[0]).toContain("kill -- -4321");
+    child.endTurn();
+    jest.advanceTimersByTime(4 * LONG_RUN_MS);
+  } finally {
+    jest.useRealTimers();
+  }
+  await until(() => !jobs.hasPending(CHILD), "the notice to land");
+  expect(child.turns).toHaveLength(1);
+  expect(jobs.hasRunning(CHILD)).toBe(true);
+
+  finish();
+  await until(() => child.turns.length === 2, "the result's turn");
+  child.endTurn();
+  expect(await settling).toBe(true);
+  expect(customTypes(child)).toEqual(["bash_notice", "bash_result"]);
+});
+
+test("a command that ends in time sends only its result", async () => {
+  const { jobs, child, childJobs } = setUp();
+  jest.useFakeTimers();
+  try {
+    const finish = spawnBash(jobs);
+    const settling = childJobs.settle(new AbortController().signal);
+    jest.advanceTimersByTime(LONG_RUN_MS - 1);
+    finish();
+    while (child.turns.length === 0) {
+      await Promise.resolve();
+    }
+    jest.advanceTimersByTime(LONG_RUN_MS);
+    child.endTurn();
+    await settling;
+  } finally {
+    jest.useRealTimers();
+  }
+  expect(customTypes(child)).toEqual(["bash_result"]);
+});
+
+test("a notice a busy child has not read is withdrawn when the command ends", async () => {
+  const { jobs, child } = setUp();
+  child.isStreaming = true;
+  jest.useFakeTimers();
+  let finish: () => void;
+  try {
+    finish = spawnBash(jobs);
+    jest.advanceTimersByTime(LONG_RUN_MS);
+  } finally {
+    jest.useRealTimers();
+  }
+  const held = () =>
+    jobs.due(CHILD, () => "due").map(({ message }) => message.customType);
+  await until(() => held().length === 1, "the held notice");
+  expect(held()).toEqual(["bash_notice"]);
+
+  finish();
+  await until(() => !jobs.hasRunning(CHILD), "the job to end");
+  await until(() => held().length === 1, "the held result");
+  expect(held()).toEqual(["bash_result"]);
+});
+
+test("closing the child cancels the notice", async () => {
+  const { jobs, child, childJobs } = setUp();
+  jest.useFakeTimers();
+  try {
+    spawnBash(jobs);
+    await childJobs.close();
+    jest.advanceTimersByTime(LONG_RUN_MS);
+  } finally {
+    jest.useRealTimers();
+  }
+  expect(child.turns).toEqual([]);
+  expect(jobs.hasPending(CHILD)).toBe(false);
 });

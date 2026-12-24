@@ -8,6 +8,7 @@ import {
   JobMessageKinds,
   type JobMessageType,
   type JobResultType,
+  type JobUpdateType,
 } from "./JobMessageKinds";
 import type { JobIdentity } from "./JobWorker";
 
@@ -20,7 +21,7 @@ export type JobMessage<Type extends JobMessageType = JobMessageType> = {
 };
 
 export type JobResultMessage = JobMessage<JobResultType>;
-export type JobUpdate = JobMessage<typeof JobMessageKinds.SUBAGENT_NOTICE> & {
+export type JobUpdate = JobMessage<JobUpdateType> & {
   readonly details: { readonly messageId: string };
 };
 
@@ -83,7 +84,7 @@ function keyOf(message: CustomMessageLike): string | undefined {
     return `${message.customType}:${result.jobId}`;
   }
   const details = Json.asRecord(message.details);
-  return message.customType === JobMessageKinds.SUBAGENT_NOTICE &&
+  return JobMessageKinds.isUpdate(message.customType) &&
     typeof details?.["jobId"] === "string" &&
     typeof details["messageId"] === "string"
     ? `${message.customType}:${details["jobId"]}:${details["messageId"]}`
@@ -110,10 +111,9 @@ function spawned(entry: SessionEntry, jobId: string): boolean {
 function placement(session: SessionBranches, message: JobMessage): Placement {
   const branch = session.getBranch();
   const jobId = message.details.jobId;
-  const update =
-    message.customType === JobMessageKinds.SUBAGENT_NOTICE
-      ? key(message)
-      : undefined;
+  const update = JobMessageKinds.isUpdate(message.customType)
+    ? key(message)
+    : undefined;
   const landed = branch.some((entry) =>
     update === undefined
       ? resultJobIdOf(entry) === jobId

@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 
 import { type ImageMimeType, Images } from "../../shared/Images";
+import { Proc } from "../../shared/Proc";
 import { Shutdown } from "../../shared/Shutdown";
 import { SpillCache } from "../../shared/SpillCache";
 import { StreamCapture } from "./capture";
@@ -281,7 +282,11 @@ export async function startBashCommand(
         cwd,
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, [COMMAND_VAR]: command },
+        env: {
+          ...process.env,
+          ...Proc.NO_PROMPT_ENV,
+          [COMMAND_VAR]: command,
+        },
       });
     } catch (error) {
       for (const spool of [stdoutSpool, stderrSpool]) {

@@ -428,8 +428,8 @@ describe("subagent tool, in the background", () => {
           jobs.spawn("child-a", {
             callId: "build",
             lastHandle: 0,
-            start: () =>
-              BashJob.of(command, { ...live, startedAt: 1_000 }, 60_000),
+            start: (_onChange, send) =>
+              BashJob.of(command, { ...live, startedAt: 1_000 }, 60_000, send),
           }),
       });
       expect(bash.kind).toBe("detached");

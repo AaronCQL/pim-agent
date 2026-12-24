@@ -112,6 +112,15 @@ export type DurableEvent =
       readonly handle: string;
       readonly view: ToolView;
     }
+  /** A bash job has been running for long; its result is still to come. */
+  | {
+      readonly seq: number;
+      readonly type: "bash_notice";
+      readonly messageId: string;
+      readonly jobId: string;
+      readonly handle: string;
+      readonly view: ToolView;
+    }
   | {
       readonly seq: number;
       readonly type: "bash_result";
@@ -510,6 +519,7 @@ export function isAttachScoped(event: ServerEvent): boolean | undefined {
     case "tool_result":
     case "notice":
     case "bash_result":
+    case "bash_notice":
     case "subagent_result":
     case "subagent_notice":
     case "subagent_events":

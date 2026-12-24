@@ -8,7 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import { BashJob, type BashJobLogs } from "#core/extensions/bash/BashJob";
-import { bashResultView } from "#core/extensions/bash/render";
+import { bashNoticeView, bashResultView } from "#core/extensions/bash/render";
 import {
   subagentNoticeView,
   subagentResultView,
@@ -131,6 +131,7 @@ export class SessionProjection {
     if (entry.type === "custom_message") {
       return (
         bashResult(seq, entry) ??
+        bashNotice(seq, entry) ??
         subagentResult(seq, entry) ??
         subagentNotice(seq, entry)
       );
@@ -305,6 +306,23 @@ function bashResult(
       state: details.state,
       view: bashResultView(details, MessageText.textOf(entry.content)),
       timestamp: Date.parse(entry.timestamp),
+    }
+  );
+}
+
+function bashNotice(
+  seq: number,
+  entry: CustomMessageEntry
+): DurableEvent | undefined {
+  const details = BashJob.noticeDetails(entry);
+  return (
+    details && {
+      seq,
+      type: "bash_notice",
+      messageId: entry.id,
+      jobId: details.jobId,
+      handle: details.handle,
+      view: bashNoticeView(details),
     }
   );
 }

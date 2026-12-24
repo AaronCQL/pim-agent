@@ -18,7 +18,7 @@ import {
 import { JobMessage, type Placement } from "#core/jobs/JobMessage";
 import type { JobDeliverer, JobDelivery, JobView, Jobs } from "#core/jobs/Jobs";
 import { BashJob } from "#core/extensions/bash/BashJob";
-import { bashResultView } from "#core/extensions/bash/render";
+import { bashNoticeView, bashResultView } from "#core/extensions/bash/render";
 import { JobMessageKinds } from "#core/jobs/JobMessageKinds";
 import { MessageText } from "#core/session/MessageText";
 import { SubagentNotice } from "#core/extensions/subagent/SubagentNotice";
@@ -377,6 +377,21 @@ export default function subagentJobs(
           SubagentResultRenderer.paint(
             bashResultView(details, MessageText.textOf(message.content)),
             BashJob.isError(details.state),
+            options,
+            theme
+          )
+        );
+      }
+    );
+    pi.registerMessageRenderer(
+      JobMessageKinds.BASH_NOTICE,
+      (message, options, theme) => {
+        const details = BashJob.noticeDetails(message);
+        return (
+          details &&
+          SubagentResultRenderer.paint(
+            bashNoticeView(details),
+            false,
             options,
             theme
           )

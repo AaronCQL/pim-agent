@@ -711,6 +711,30 @@ test("projects a bash completion as a durable command row without a child log", 
   expect(result).not.toHaveProperty("child");
 });
 
+test("a long-running command's notice crosses as a row that opens its output", async () => {
+  const log = await entriesOf({
+    type: "custom_message",
+    customType: "bash_notice",
+    content: "[bash job B3 still running after 30m 0s]",
+    details: {
+      jobId: "call",
+      handle: "B3",
+      command: "make test",
+      messageId: "m",
+      runningMs: 30 * 60_000,
+    },
+  });
+  expect(await log.drain()).toMatchObject([
+    {
+      type: "bash_notice",
+      messageId: "entry-0",
+      jobId: "call",
+      handle: "B3",
+      view: { label: "Bash", labelTone: "warning" },
+    },
+  ]);
+});
+
 test("a detached bash call links its job and records its logs; other results don't", async () => {
   const spawn = {
     action: "spawn",
