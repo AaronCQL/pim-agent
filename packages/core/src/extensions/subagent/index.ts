@@ -13,7 +13,7 @@ import { Json } from "../../shared/Json";
 import { SubagentLogs } from "../../shared/SubagentLogs";
 import { Tools } from "../../shared/Tools";
 import { Notify } from "./Notify";
-import { subagentView } from "./render";
+import { notifyView, subagentView } from "./render";
 import {
   subagentSchema,
   syncSubagentSchema,
@@ -222,6 +222,7 @@ async function steer(
 export default function (options: SubagentOptions = {}): ExtensionFactory {
   return (pi: ExtensionAPI): void => {
     SubagentLogs.installSweeper();
+    Tools.registerView(Notify.TOOL, notifyView);
     const jobs = options.jobs;
 
     const spawn = async (

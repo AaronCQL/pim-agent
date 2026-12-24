@@ -20,6 +20,7 @@ import { usePimHome } from "../../shared/fixtures/home";
 import { until } from "../../shared/fixtures/wait";
 import { ParentMessage } from "../../session/ParentMessage";
 import { SubagentLogs } from "../../shared/SubagentLogs";
+import { Tools } from "../../shared/Tools";
 import { BashJob } from "../bash/BashJob";
 import { startBashCommand } from "../bash/run";
 import { ChildJobs } from "./ChildJobs";
@@ -465,6 +466,20 @@ describe("subagent tool, in the background", () => {
 
     expect(result.details).toMatchObject({ action: "spawn", handle: "S1" });
     await jobs.stopAll(PARENT, { by: "user" });
+  });
+
+  test("a child's notify call shows its message, before any child has loaded the tool", () => {
+    withJobs();
+    const view = (args: unknown) =>
+      Tools.viewOf({ name: Notify.TOOL, args, isPartial: true, cwd: "/" });
+
+    expect(view({ message: "Ready\n  to review" })).toMatchObject({
+      label: "Notify",
+      title: [{ kind: "spans", spans: [{ text: '"Ready to review"' }] }],
+    });
+    expect(view({})).toMatchObject({
+      title: [{ kind: "spans", spans: [{ text: "..." }] }],
+    });
   });
 
   test("steer reaches the child", async () => {

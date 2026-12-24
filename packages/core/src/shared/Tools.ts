@@ -87,6 +87,14 @@ function baseView(toolName: string, call: ViewCall): ToolView {
 const branchesOf = (schema?: JsonSchema): readonly JsonSchema[] | undefined =>
   schema?.anyOf ?? schema?.oneOf;
 
+/** For a tool this process shows but may not have loaded, such as one only subagents get. */
+function registerView(
+  toolName: string,
+  toViewModel: (input: { readonly args: unknown }) => ToolView
+): void {
+  viewFactories.set(toolName, toViewModel);
+}
+
 /** Falls back to a generic view for tools without a view model. */
 function viewOf(input: {
   readonly name: string;
@@ -599,6 +607,7 @@ function closestKey(
 export const Tools = {
   effectOf,
   viewOf,
+  registerView,
   wrap,
   register,
 };

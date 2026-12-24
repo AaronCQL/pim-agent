@@ -1,6 +1,7 @@
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 
 import { JobLine } from "../../jobs/JobLine";
+import { Json } from "../../shared/Json";
 import { Renderer } from "../../shared/Renderer";
 import type { ToolViewInput } from "../../shared/Tools";
 import type { Span, Tone, ToolView, ViewBlock } from "../../view/ViewBlock";
@@ -98,6 +99,21 @@ export function subagentNoticeView(details: SubagentNoticeDetails): ToolView {
               ? "warning"
               : "accent"
             : (JobLine.tone(details) ?? "warning"),
+      },
+    ]),
+  };
+}
+
+/** A child's `notify` call, in its own transcript. */
+export function notifyView({ args }: { readonly args: unknown }): ToolView {
+  const message = Json.asRecord(args)?.["message"];
+  return {
+    label: "Notify",
+    icon: "robot",
+    title: JobLine.row([
+      {
+        text:
+          typeof message === "string" ? `"${JobLine.oneLine(message)}"` : "...",
       },
     ]),
   };
