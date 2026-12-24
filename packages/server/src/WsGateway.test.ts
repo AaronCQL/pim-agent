@@ -101,6 +101,15 @@ function releaseTurn(): void {
   openGate = undefined;
 }
 
+/** Waits for the step `holdTurn` holds: the second, whose words alone are a prefix of `REPLY`. A steer sent during the first is taken before the second starts. */
+async function heldStep(probe: ProbeClient, from: number): Promise<void> {
+  await probe.waitFor(
+    (event) =>
+      event.type === "text_delta" && REPLY.startsWith(event.delta.trim()),
+    { from }
+  );
+}
+
 /** First request: reasoning, prose and a tool call. Second: prose. */
 function startModelServer(): void {
   let requests = 0;
@@ -585,11 +594,7 @@ test("hands a reconnecting client every step of the in-flight turn", async () =>
   const sessionId = first.sessionId!;
   const mark = first.events.length;
   await first.prompt("say hello");
-  // The gate holds the second step; only its words are a prefix of `REPLY`.
-  await first.waitFor(
-    (e) => e.type === "text_delta" && REPLY.startsWith(e.delta.trim()),
-    { from: mark }
-  );
+  await heldStep(first, mark);
   // The finished step is already in the log.
   await first.waitFor((e) => e.type === "tool_result", { from: mark });
   const step = durable(first).find(
@@ -1070,7 +1075,7 @@ test("a message said into a running turn steers it, merged into one", async () =
   const mark = probe.events.length;
   try {
     await probe.prompt("say hello");
-    await probe.waitFor((event) => event.type === "text_delta", { from: mark });
+    await heldStep(probe, mark);
     const agent = registry.peek(probe.sessionId!)!.agentSession!;
 
     await probe.prompt("steer me");
@@ -1101,7 +1106,7 @@ async function reclaim(
   const mark = probe.events.length;
   try {
     await probe.prompt("say hello");
-    await probe.waitFor((e) => e.type === "text_delta", { from: mark });
+    await heldStep(probe, mark);
     const agent = registry.peek(probe.sessionId!)!.agentSession!;
     await probe.prompt("steer me");
     await until(() => agent.pendingMessageCount === 1, "the queued steer");

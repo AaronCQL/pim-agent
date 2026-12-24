@@ -71,15 +71,8 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
-async function waitForFile(path: string, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await Bun.file(path).exists()) {
-      return;
-    }
-    await Bun.sleep(10);
-  }
-  throw new Error(`Timed out waiting for ${path}`);
+async function waitForFile(path: string): Promise<void> {
+  await until(() => Bun.file(path).exists(), path);
 }
 
 async function waitForNoProcess(
@@ -342,7 +335,7 @@ describe("runBashCommand (integration)", () => {
         `trap '' TERM; touch ${shellQuote(ready)}; exec -a ${marker} sleep 60`,
       ]);
       try {
-        await waitForFile(ready, 3000);
+        await waitForFile(ready);
         process.kill(script.pid, "SIGTERM");
         await script.printed("stopping");
         process.kill(script.pid, "SIGTERM");
@@ -818,7 +811,7 @@ test.each(["exit", "deadline", "tie", "abort", "detached"])(
       },
     });
     if (reason !== "exit") {
-      await waitForFile(ready, 3000);
+      await waitForFile(ready);
       if (reason === "abort") {
         ctrl.abort();
       }
@@ -866,7 +859,7 @@ test.each(["off", ...(capped ? ["128M"] : [])])(
         throw new Error("job did not detach");
       }
       try {
-        await waitForFile(ready, 3000);
+        await waitForFile(ready);
         const group = Bun.spawnSync([
           "pgrep",
           "-g",
